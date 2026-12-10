@@ -12,7 +12,7 @@ import flet as ft
 import db
 
 DIALOG_WIDTH = 300
-WARN_BALANCE = db.WARN_BALANCE  # 剩余课时少于这个数就标红提醒
+WARN_LESSONS = db.WARN_LESSONS  # 剩余课时换算后不足这个节数就提醒
 WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 STATUS_FILTERS = [("全部", "")] + [(status, status) for status in db.STUDENT_STATUS]
 HOUR_MODE = [("充值", 1), ("扣减", -1)]
@@ -258,7 +258,7 @@ def _attendance_calc(a: dict, lesson: dict) -> tuple[float, float]:
 
 __all__ = [
     'DIALOG_WIDTH',
-    'WARN_BALANCE',
+    'WARN_LESSONS',
     'WEEKDAYS',
     'STATUS_FILTERS',
     'HOUR_MODE',

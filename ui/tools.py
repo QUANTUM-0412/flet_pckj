@@ -277,7 +277,64 @@ class ToolsMixin:
             spacing=8,
         )
 
+    def _tool_sections(self) -> list[tuple[str, str, str, object]]:
+        items = [
+            ("答题", "答题工具", "答题", ft.Icons.QUIZ_OUTLINED),
+            ("3D", "3D 打印积分", "3D 积分", ft.Icons.PRINT_OUTLINED),
+            ("网站", "网站工具", "网站", ft.Icons.LANGUAGE),
+        ]
+        return items if not self.is_student() else items[1:]
+
+    def _change_tools_section(self, e) -> None:
+        selected = list(e.control.selected or [])
+        if not selected:
+            return
+        self.tools_section = selected[0]
+        self.render()
+
+    def _tools_selector(
+        self,
+        sections: list[tuple[str, str, str, object]],
+        selected: str,
+    ) -> ft.Control:
+        wide = self.is_wide()
+        width = min(660, max(320, int(self.page.width or 900) - 48))
+        segmented = ft.SegmentedButton(
+            segments=[
+                ft.Segment(
+                    value=value,
+                    label=label if wide else short_label,
+                    icon=icon if wide else None,
+                )
+                for value, label, short_label, icon in sections
+            ],
+            selected=[selected],
+            show_selected_icon=False,
+            allow_empty_selection=False,
+            width=width,
+            on_change=self._change_tools_section,
+        )
+        return ft.Row(
+            [
+                ft.Container(
+                    segmented,
+                    padding=4,
+                    border=ft.Border.all(1, ft.Colors.GREY_300),
+                    border_radius=12,
+                    bgcolor=ft.Colors.WHITE,
+                )
+            ]
+        )
+
     def _tools_view(self) -> ft.Control:
+        sections = self._tool_sections()
+        allowed = {value for value, _label, _short, _icon in sections}
+        selected = (
+            self.tools_section
+            if self.tools_section in allowed
+            else sections[0][0]
+        )
+        self.tools_section = selected
         weight = _tf(
             "耗材重量（克）",
             hint_text="例如 12.5",
@@ -399,55 +456,79 @@ class ToolsMixin:
             alignment=ft.Alignment.CENTER_LEFT,
         )
 
+        print_tool = self._section(
+            "3D 打印积分",
+            ft.Column(
+                [
+                    rules,
+                    ft.ResponsiveRow(
+                        [
+                            ft.Container(
+                                form,
+                                col={"xs": 12, "md": 7},
+                            ),
+                            ft.Container(
+                                result_panel,
+                                col={"xs": 12, "md": 5},
+                            ),
+                        ],
+                        spacing=12,
+                        run_spacing=12,
+                    ),
+                ],
+                spacing=12,
+            ),
+            action=ft.Row(
+                [
+                    ft.Icon(ft.Icons.PRINT_OUTLINED, size=18),
+                    ft.Text("工具 01", size=12, color=ft.Colors.BLUE_700),
+                ],
+                spacing=4,
+            ),
+        )
+        if selected == "答题":
+            active_tool = self._quiz_tools_view(show_heading=False)
+            actions = ft.Row(
+                [
+                    ft.TextButton(
+                        "新建试卷",
+                        icon=ft.Icons.ARTICLE_OUTLINED,
+                        on_click=lambda e: self._open_quiz_paper_dialog(),
+                    ),
+                    ft.Button(
+                        "新建题目",
+                        icon=ft.Icons.ADD,
+                        on_click=lambda e: self._open_quiz_question_editor(),
+                    ),
+                ],
+                spacing=4,
+            )
+        elif selected == "3D":
+            active_tool = print_tool
+            actions = None
+        else:
+            active_tool = self._web_tools_view()
+            actions = (
+                ft.Button(
+                    "添加网站",
+                    icon=ft.Icons.ADD,
+                    on_click=lambda e: self._open_web_tool_dialog(),
+                )
+                if self.is_admin()
+                else None
+            )
         content = ft.Column(
             [
                 self._header(
                     "工具栏",
-                    "3D 打印计算器和全机构共用的网站工具。",
-                    (
-                        [
-                            ft.Button(
-                                "添加网站",
-                                icon=ft.Icons.ADD,
-                                on_click=lambda e: self._open_web_tool_dialog(),
-                            )
-                        ]
-                        if self.is_admin()
-                        else None
-                    ),
+                    "答题、打印积分和网站链接分别进入各自工作区。",
+                    [actions] if actions is not None else None,
                 ),
-                self._section(
-                    "3D 打印积分",
-                    ft.Column(
-                        [
-                            rules,
-                            ft.ResponsiveRow(
-                                [
-                                    ft.Container(
-                                        form,
-                                        col={"xs": 12, "md": 7},
-                                    ),
-                                    ft.Container(
-                                        result_panel,
-                                        col={"xs": 12, "md": 5},
-                                    ),
-                                ],
-                                spacing=12,
-                                run_spacing=12,
-                            ),
-                        ],
-                        spacing=12,
-                    ),
-                    action=ft.Row(
-                        [
-                            ft.Icon(ft.Icons.PRINT_OUTLINED, size=18),
-                            ft.Text("工具 01", size=12, color=ft.Colors.BLUE_700),
-                        ],
-                        spacing=4,
-                    ),
-                ),
-                self._web_tools_view(),
+                self._tools_selector(sections, selected),
+                active_tool,
             ],
             spacing=12,
+            expand=True,
+            scroll=ft.ScrollMode.AUTO,
         )
         return content

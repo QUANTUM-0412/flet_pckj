@@ -31,6 +31,7 @@ from ui.forum import ForumMixin
 from ui.student_portal import StudentPortalMixin
 from ui.badges import BadgesMixin
 from ui.tools import ToolsMixin
+from ui.quiz import QuizMixin
 
 
 class ClassHoursApp(
@@ -55,6 +56,7 @@ class ClassHoursApp(
     StudentPortalMixin,
     BadgesMixin,
     ToolsMixin,
+    QuizMixin,
 ):
     """整个应用的界面，由 ui/ 里各个功能模块拼成。"""
 
@@ -75,6 +77,10 @@ class ClassHoursApp(
         self.filter_owner: str | None = None
         self.lesson_keyword = ""
         self.forum_keyword = ""
+        self.quiz_attempt_id: int | None = None
+        self.quiz_question_index = 0
+        self.quiz_draft: dict[str, list[str]] = {}
+        self.tools_section = "答题"
         self.lesson_week = ""  # 空着就是本周；否则存那一周的周一（YYYY-MM-DD）
         self.course_month = date.today().strftime("%Y-%m")
         self.course_status_filter = "unclosed"

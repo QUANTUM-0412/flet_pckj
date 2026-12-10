@@ -305,6 +305,7 @@ class StudentPortalMixin:
             self._student_lesson_card(lesson, compact=True)
             for lesson in lessons
         ] or [ft.Text("还没有课程记录。", size=12, color=ft.Colors.GREY_600)]
+        quiz_card = self._student_quiz_card(student)
         return ft.Column(
             [
                 self._header(
@@ -345,6 +346,7 @@ class StudentPortalMixin:
                         run_spacing=8,
                     ),
                 ),
+                *([quiz_card] if quiz_card is not None else []),
                 self._student_upcoming_card(student),
                 self._student_points_card(student),
                 self._section(

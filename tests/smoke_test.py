@@ -186,6 +186,15 @@ def click(control, label: str):
     find_button(control, label).on_click(None)
 
 
+def select_tool(control, value: str):
+    for item in walk(control):
+        if isinstance(item, ft.SegmentedButton):
+            item.selected = [value]
+            item.on_change(Evt(item))
+            return
+    raise AssertionError("找不到工具切换器")
+
+
 def top_dialog(page: StubPage):
     assert page.dialogs, "没有打开任何对话框"
     return page.dialogs[-1]
@@ -384,6 +393,16 @@ except ValueError:
 ok(not zero_duration_allowed, "打印时长必须大于 0")
 
 app._goto(8)
+ok(
+    not find_text(page.controls[0], "等待计算"),
+    "工具栏默认进入答题工作区，不把 3D 表单混在后面",
+)
+select_tool(page.controls[0], "3D")
+ok(
+    find_text(page.controls[0], "等待计算")
+    and not find_text(page.controls[0], "题库（0）"),
+    "切到 3D 工作区后只显示打印计算器",
+)
 page.width = 1600
 app.render()
 ok(
@@ -431,6 +450,7 @@ except PermissionError:
 ok(not non_root_created_tool, "只有 root 能在数据层添加网站工具")
 
 app._goto(8)
+select_tool(page.controls[0], "网站")
 ok(find_text(page.controls[0], "网站工具（0）"), "工具栏有网站工具区域")
 click(page.controls[0], "添加网站")
 dlg = top_dialog(page)
@@ -673,6 +693,75 @@ ok(accounts["正课"]["balance"] == 2, "扣完剩 2 课时")
 ok(accounts["正课"]["charged"] == 24 and accounts["正课"]["used"] == 22, "总课时／已用分得清")
 
 print("8. 剩余课时不足会提醒")
+alert_student = db.create_student(
+    {"name": "三节提醒测试", "status": "在读"}
+)
+db.create_enrollment(
+    alert_student,
+    gpl["id"],
+    next(c["id"] for c in db.list_class_types() if c["name"] == "正课"),
+    90,
+)
+alert_accounts = {a["name"]: a for a in db.get_accounts(alert_student)}
+db.add_hours(
+    alert_student,
+    alert_accounts["正课"]["hour_type_id"],
+    4.5,
+    kind="充值",
+    note="测试三节课提醒线",
+    source_type="manual",
+)
+alert_accounts = {a["name"]: a for a in db.get_accounts(alert_student)}
+ok(
+    alert_accounts["正课"]["balance"] == 4.5
+    and alert_accounts["正课"].get("remaining_lessons") == 3,
+    "90 分钟课程剩余 4.5 课时会换算成 3 节课",
+)
+ok(
+    bool(db.warning_accounts([alert_accounts["正课"]])),
+    "剩三节课时开始提醒，而不是只剩三课时才提醒",
+)
+db.delete_student(alert_student)
+
+
+def alert_case(minutes: int, balance: float) -> dict:
+    kid = db.create_student({"name": f"{minutes}分钟提醒测试", "status": "在读"})
+    db.create_enrollment(
+        kid,
+        gpl["id"],
+        next(c["id"] for c in db.list_class_types() if c["name"] == "正课"),
+        minutes,
+    )
+    hour_id = next(
+        a["hour_type_id"] for a in db.get_accounts(kid) if a["name"] == "正课"
+    )
+    db.add_hours(
+        kid,
+        hour_id,
+        balance,
+        kind="充值",
+        source_type="manual",
+    )
+    account = next(a for a in db.get_accounts(kid) if a["name"] == "正课")
+    db.delete_student(kid)
+    return account
+
+
+check_60 = alert_case(60, 3)
+check_120 = alert_case(120, 6)
+check_61 = alert_case(60, 3.1)
+ok(
+    check_60["remaining_lessons"] == 3
+    and check_120["remaining_lessons"] == 3,
+    "60／120 分钟课程都能按三节课换算提醒线",
+)
+ok(
+    bool(db.warning_accounts([check_120]))
+    and not bool(db.warning_accounts([check_61])),
+    "正好三节课提醒，超过三节课不提醒",
+)
+
+accounts = {a["name"]: a for a in db.get_accounts(sid)}
 app.open_student(None)
 ok(any(isinstance(c, ft.Icon) and c.icon == ft.Icons.ERROR_OUTLINE for c in walk(page.controls[0])), "列表上出现提醒图标")
 ok(find_text(page.controls[0], "正课 2"), "列表显示剩余课时")
@@ -2701,6 +2790,7 @@ app.user = {"id": 1, "username": "root", "display_name": "管理员", "role": db
 ok(db.hour_alerts() == [], "课时都够的时候没有提醒")
 
 s3 = db.create_student({"name": "报表测试", "grade": "二年级"})
+db.create_enrollment(s3, gpl3["id"], zhengke["id"], 90)
 h3 = next(a["hour_type_id"] for a in db.get_accounts(s3) if a["name"] == "正课")
 k3 = next(a["hour_type_id"] for a in db.get_accounts(s3) if a["name"] == "考级")
 db.add_hours(s3, h3, 2, kind="充值", source_type="manual")
@@ -4009,6 +4099,7 @@ db.delete_student(away_kid)
 stopped_alert_kid = db.create_student(
     {"name": "停课但要提醒", "grade": "三年级", "status": "停课"}
 )
+db.create_enrollment(stopped_alert_kid, gpl3["id"], zhengke["id"], 90)
 left_alert_kid = db.create_student(
     {"name": "离校不要提醒", "grade": "三年级", "status": "离校"}
 )
@@ -5369,6 +5460,7 @@ ok(
     "学生登录后只有我的、课程、论坛和工具",
 )
 app.tab = 3
+app.tools_section = "3D"
 app.render()
 ok(find_text(page.controls[0], "3D 打印积分"), "学生也能使用工具栏")
 app.tab = 0

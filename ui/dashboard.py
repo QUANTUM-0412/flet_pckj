@@ -330,7 +330,8 @@ class DashboardMixin:
             if not warnings:
                 continue
             balance = " · ".join(
-                f"{account['name']}剩 {db.num_text(account['balance'])}"
+                f"{account['name']}剩 {db.num_text(account['balance'])} 课时"
+                f"（约 {db.num_text(round(account['remaining_lessons'], 1))} 节）"
                 for account in warnings
             )
             rows.append(

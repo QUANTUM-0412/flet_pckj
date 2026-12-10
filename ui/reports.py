@@ -25,7 +25,10 @@ class ReportsMixin:
 
         alert_rows = []
         for a in alerts:
-            bits = [f"{a['account']} 剩 {db.num_text(a['balance'])} 课时"]
+            bits = [
+                f"{a['account']} 剩 {db.num_text(a['balance'])} 课时"
+                f"（约 {db.num_text(round(a['remaining_lessons'], 1))} 节）"
+            ]
             if a["grade"]:
                 bits.append(a["grade"])
             if a["phone"]:

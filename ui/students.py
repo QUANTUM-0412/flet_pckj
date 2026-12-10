@@ -10,7 +10,7 @@ import db
 from .common import (
     DIALOG_WIDTH,
     STATUS_FILTERS,
-    WARN_BALANCE,
+    WARN_LESSONS,
     _chip,
     _dd,
     _grade_opts,
@@ -442,7 +442,7 @@ class StudentsMixin:
         meta = " · ".join(x for x in [s["grade"], s["school"], s["phone"]] if x) or "—"
         hours = db.hours_text(item["accounts"])
         points = db.num_text(item.get("points") or 0)
-        warn = bool(db.warning_accounts(item["accounts"]))
+        warnings = db.warning_accounts(item["accounts"])
 
         badges = []
         if s["id"] in pending_ids:
@@ -458,8 +458,18 @@ class StudentsMixin:
                     else ft.Colors.GREY_500,
                 )
             )
-        if warn:
+        if warnings:
             badges.append(ft.Icon(ft.Icons.ERROR_OUTLINE, size=16, color=ft.Colors.ORANGE_700))
+            badges.append(
+                _chip(
+                    " · ".join(
+                        f"{account['name']}仅剩约"
+                        f"{db.num_text(round(account['remaining_lessons'], 1))}节"
+                        for account in warnings
+                    ),
+                    ft.Colors.ORANGE_700,
+                )
+            )
 
         return ft.Container(
             content=ft.Row(
@@ -1055,7 +1065,11 @@ class StudentsMixin:
                 balance_color = None
             elif balance <= 0 and a["charged"]:
                 balance_color = ft.Colors.RED_600
-            elif balance <= WARN_BALANCE and a["charged"]:
+            elif (
+                a.get("remaining_lessons") is not None
+                and a["remaining_lessons"] <= WARN_LESSONS
+                and a["charged"]
+            ):
                 balance_color = ft.Colors.ORANGE_700
             else:
                 balance_color = None
@@ -1105,6 +1119,20 @@ class StudentsMixin:
                                 spacing=24,
                             ),
                             ft.Text(source_text, size=11, color=ft.Colors.GREY_500),
+                            *(
+                                [
+                                    ft.Text(
+                                        f"按每节 {a['lesson_minutes']} 分钟计算，"
+                                        f"约还可上 "
+                                        f"{db.num_text(round(a['remaining_lessons'], 1))} 节",
+                                        size=11,
+                                        weight=ft.FontWeight.W_600,
+                                        color=ft.Colors.ORANGE_700,
+                                    )
+                                ]
+                                if a.get("remaining_lessons") is not None
+                                else []
+                            ),
                             ft.Row(
                                 [
                                     ft.TextButton(

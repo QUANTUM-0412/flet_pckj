@@ -189,12 +189,16 @@ class ShellMixin:
             and self.student_id is None
             and self.lesson_id is None
             and not self.show_schedule
+            and self.quiz_attempt_id is None
         ):
             return
         self.tab = index
         self.student_id = None
         self.lesson_id = None
         self.show_schedule = False
+        self.quiz_attempt_id = None
+        self.quiz_question_index = 0
+        self.quiz_draft = {}
         self.render()
 
     def _nav_button(self, index: int, icon, selected_icon, label: str, wide: bool) -> ft.Container:
@@ -373,6 +377,8 @@ class ShellMixin:
 
     def _body(self) -> ft.Control:
         if self.is_student():
+            if self.quiz_attempt_id is not None:
+                return self._quiz_attempt_view()
             if self.tab == 1:
                 return self._student_course_view()
             if self.tab == 2:

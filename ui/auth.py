@@ -143,6 +143,10 @@ class AuthMixin:
         self.student_id = None
         self.lesson_id = None
         self.show_schedule = False
+        self.quiz_attempt_id = None
+        self.quiz_question_index = 0
+        self.quiz_draft = {}
+        self.tools_section = "答题"
         self.filter_owner = ""
         self.status_filter = "在读"
         self.render()

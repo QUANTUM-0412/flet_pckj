@@ -74,6 +74,7 @@ uv run flet run --web main.py
   - `students.py` 学员、`schedule.py` 课表、`lessons.py` / `lesson_detail.py` / `lesson_dialogs.py` 上课与点名
   - `payments.py` 缴费、`points.py` 积分、`trials.py` 试听、`hours.py` 课时流水、`enrollment.py` 报名
   - `reports.py` 报表导出、`settings.py` 课程设置
+  - `quiz.py` 答题工具：图文题库、组卷发布、学生作答和自动判分
 - `db.py` —— 数据层（SQLite）
 - `xlsx_writer.py` —— 极简 .xlsx 生成
 - `tests/smoke_test.py` —— 自检脚本，跑法：`.venv/bin/python tests/smoke_test.py`

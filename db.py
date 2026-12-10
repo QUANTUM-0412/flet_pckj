@@ -27,7 +27,7 @@ DB_PATH = Path(os.environ.get("CLASS_HOURS_DB") or (APP_DIR / "data" / "app.db")
 # 上传的照片和附件都放在数据库旁边，备份时拷 data 这一个文件夹就够了
 UPLOAD_DIR = Path(os.environ.get("CLASS_HOURS_FILES") or (DB_PATH.parent / "files"))
 EXPORT_DIR = UPLOAD_DIR / "exports"
-WARN_BALANCE = 3  # 剩余课时少于这个数就提醒
+WARN_LESSONS = 3  # 剩余课时换算后不足三节课就提醒
 ATTENDANCE_POINTS = 10
 BEHAVIOR_SCORE_MIN = -10
 BEHAVIOR_SCORE_MAX = 10
@@ -90,6 +90,7 @@ ROLE_ROOT = "root"
 ROLE_TEACHER = "teacher"
 ROLE_STUDENT = "student"
 ROLE_NAMES = {ROLE_ROOT: "管理员", ROLE_TEACHER: "老师", ROLE_STUDENT: "学生"}
+QUIZ_TYPES = ["单选题", "多选题", "判断题"]
 DEFAULT_ADMIN_USER = "root"
 DEFAULT_ADMIN_PASSWORD = "1234"
 FORUM_ADJECTIVES = (
@@ -547,6 +548,63 @@ CREATE TABLE IF NOT EXISTS web_tools (
     updated_at          TEXT    NOT NULL DEFAULT ''
 );
 
+-- 答题工具：题目、试卷、下发给学生的任务和一次作答记录
+CREATE TABLE IF NOT EXISTS quiz_questions (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    question_type       TEXT    NOT NULL DEFAULT '单选题',
+    stem_text           TEXT    NOT NULL DEFAULT '',
+    stem_image_file_id  INTEGER REFERENCES files(id) ON DELETE SET NULL,
+    options_json        TEXT    NOT NULL DEFAULT '[]',
+    correct_keys_json   TEXT    NOT NULL DEFAULT '[]',
+    explanation         TEXT    NOT NULL DEFAULT '',
+    created_at          TEXT    NOT NULL DEFAULT '',
+    updated_at          TEXT    NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS quiz_papers (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title               TEXT    NOT NULL DEFAULT '',
+    note                TEXT    NOT NULL DEFAULT '',
+    created_at          TEXT    NOT NULL DEFAULT '',
+    updated_at          TEXT    NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS quiz_paper_questions (
+    paper_id            INTEGER NOT NULL REFERENCES quiz_papers(id) ON DELETE CASCADE,
+    question_id         INTEGER NOT NULL REFERENCES quiz_questions(id) ON DELETE CASCADE,
+    points              REAL    NOT NULL DEFAULT 10,
+    sort                INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(paper_id, question_id)
+);
+
+CREATE TABLE IF NOT EXISTS quiz_assignments (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    paper_id            INTEGER REFERENCES quiz_papers(id) ON DELETE SET NULL,
+    student_id          INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    assigned_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    title_snapshot      TEXT    NOT NULL DEFAULT '',
+    question_snapshots_json TEXT NOT NULL DEFAULT '[]',
+    max_score           REAL    NOT NULL DEFAULT 0,
+    created_at          TEXT    NOT NULL DEFAULT '',
+    UNIQUE(paper_id, student_id)
+);
+
+CREATE TABLE IF NOT EXISTS quiz_attempts (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    assignment_id       INTEGER NOT NULL UNIQUE
+                            REFERENCES quiz_assignments(id) ON DELETE CASCADE,
+    student_id          INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    status              TEXT    NOT NULL DEFAULT '进行中',
+    answers_json        TEXT    NOT NULL DEFAULT '{}',
+    results_json        TEXT    NOT NULL DEFAULT '[]',
+    score               REAL    NOT NULL DEFAULT 0,
+    max_score           REAL    NOT NULL DEFAULT 0,
+    started_at          TEXT    NOT NULL DEFAULT '',
+    submitted_at        TEXT    NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS schedule_templates (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     name          TEXT    NOT NULL DEFAULT '',
@@ -598,6 +656,10 @@ CREATE INDEX IF NOT EXISTS idx_schedule_weekday ON schedule_templates(weekday);
 CREATE INDEX IF NOT EXISTS idx_payment_items ON payment_items(payment_id);
 CREATE INDEX IF NOT EXISTS idx_course_skips ON course_skips(skip_date);
 CREATE INDEX IF NOT EXISTS idx_web_tools_updated ON web_tools(updated_at);
+CREATE INDEX IF NOT EXISTS idx_quiz_question_owner ON quiz_questions(owner_user_id);
+CREATE INDEX IF NOT EXISTS idx_quiz_paper_owner ON quiz_papers(owner_user_id);
+CREATE INDEX IF NOT EXISTS idx_quiz_assignment_student ON quiz_assignments(student_id);
+CREATE INDEX IF NOT EXISTS idx_quiz_attempt_student ON quiz_attempts(student_id);
 """
 
 
@@ -3945,6 +4007,62 @@ def delete_enrollment(enrollment_id: int) -> None:
 # ------------------------------------------------------------------ 课时账户
 
 
+def _lesson_hours_by_hour_type(
+    con: sqlite3.Connection, student_id: int
+) -> dict[int, float]:
+    """每个课时账户对应的一次课通常扣多少课时。
+
+    先看在读报名的单次时长；没有报名记录时，用最近实际出勤的课次兜底。
+    同一账户对应多种课时长度时取最短的一种，保证提醒不会来得太晚。
+    """
+    mappings: dict[int, float] = {}
+
+    def add(hour_type_id, minutes) -> None:
+        if not hour_type_id:
+            return
+        hours = round(float(minutes or 0) / 60, 4)
+        if hours <= 0:
+            return
+        key = int(hour_type_id)
+        mappings[key] = min(mappings.get(key, hours), hours)
+
+    rows = con.execute(
+        """SELECT COALESCE(NULLIF(e.minutes, 0), l.default_minutes, 0) AS minutes,
+                  ct.primary_hour_type_id,
+                  ct.fallback_hour_type_id
+             FROM enrollments e
+             JOIN class_types ct ON ct.id = e.class_type_id
+             LEFT JOIN levels l ON l.id = e.level_id
+            WHERE e.student_id = ? AND e.status = '在读' AND ct.deduct = 1""",
+        (int(student_id),),
+    ).fetchall()
+    for row in rows:
+        add(row["primary_hour_type_id"], row["minutes"])
+        add(row["fallback_hour_type_id"], row["minutes"])
+    if mappings:
+        return mappings
+
+    rows = con.execute(
+        """SELECT COALESCE(NULLIF(a.minutes, 0), l.minutes, 0) AS minutes,
+                  ct.primary_hour_type_id,
+                  ct.fallback_hour_type_id
+             FROM attendance a
+             JOIN lessons l ON l.id = a.lesson_id
+             JOIN class_types ct ON ct.id = l.class_type_id
+            WHERE a.student_id = ?
+              AND a.attendance = 1
+              AND l.rolled = 1
+              AND ct.deduct = 1
+            ORDER BY l.lesson_date DESC, l.start_time DESC, l.id DESC
+            LIMIT 50""",
+        (int(student_id),),
+    ).fetchall()
+    for row in rows:
+        add(row["primary_hour_type_id"], row["minutes"])
+        add(row["fallback_hour_type_id"], row["minutes"])
+    return mappings
+
+
 def get_accounts(student_id: int) -> list[dict]:
     """每个课时账户的 总课时／已用／剩余／是否不限。"""
     with _connect() as con:
@@ -3973,7 +4091,21 @@ def get_accounts(student_id: int) -> list[dict]:
                 ORDER BY ht.sort, ht.id""",
             (student_id, student_id),
         ).fetchall()
-    return [dict(r) for r in rows]
+        lesson_hours = _lesson_hours_by_hour_type(con, student_id)
+    output = []
+    for row in rows:
+        account = dict(row)
+        per_lesson = lesson_hours.get(int(account["hour_type_id"]))
+        balance = float(account["balance"] or 0)
+        account["lesson_hours"] = per_lesson
+        account["lesson_minutes"] = (
+            int(round(per_lesson * 60)) if per_lesson else None
+        )
+        account["remaining_lessons"] = (
+            round(max(balance, 0.0) / per_lesson, 2) if per_lesson else None
+        )
+        output.append(account)
+    return output
 
 
 def set_hour_type_warn(hour_type_id: int, warn: bool) -> None:
@@ -4208,15 +4340,21 @@ def hours_text(accounts: list[dict]) -> str:
 
 
 def warning_accounts(accounts: list[dict]) -> list[dict]:
-    """需要提醒补课时的账户；学员卡片和工作台共用同一规则。"""
-    return [
-        account
-        for account in accounts
-        if account.get("warn")
-        and account["charged"]
-        and not account["unlimited"]
-        and account["balance"] <= WARN_BALANCE
-    ]
+    """需要提醒补课时的账户；按剩余可上课次数判断，而非直接比较课时。"""
+    output = []
+    for account in accounts:
+        if (
+            not account.get("warn")
+            or not account["charged"]
+            or account["unlimited"]
+        ):
+            continue
+        remaining = account.get("remaining_lessons")
+        if remaining is None:
+            continue
+        if float(remaining) <= WARN_LESSONS:
+            output.append(account)
+    return output
 
 
 def _num(value: float) -> str:
@@ -4344,6 +4482,786 @@ def delete_web_tool(tool_id: int, user_id: int) -> None:
         )
         if cur.rowcount != 1:
             raise ValueError("找不到这个网站工具")
+
+
+# ---------------------------------------------------------------------- 答题
+
+
+def _quiz_now() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _quiz_json_list(value, label: str) -> list:
+    try:
+        parsed = json.loads(value or "[]")
+    except (TypeError, ValueError, json.JSONDecodeError) as err:
+        raise ValueError(f"{label}数据损坏") from err
+    if not isinstance(parsed, list):
+        raise ValueError(f"{label}数据损坏")
+    return parsed
+
+
+def _quiz_json_dict(value, label: str) -> dict:
+    try:
+        parsed = json.loads(value or "{}")
+    except (TypeError, ValueError, json.JSONDecodeError) as err:
+        raise ValueError(f"{label}数据损坏") from err
+    if not isinstance(parsed, dict):
+        raise ValueError(f"{label}数据损坏")
+    return parsed
+
+
+def _quiz_actor(con: sqlite3.Connection, user_id: int) -> sqlite3.Row:
+    try:
+        actor_id = int(user_id)
+    except (TypeError, ValueError) as err:
+        raise PermissionError("请先登录答题工具") from err
+    actor = con.execute(
+        "SELECT * FROM users WHERE id = ? AND active = 1", (actor_id,)
+    ).fetchone()
+    if actor is None or actor["role"] not in (ROLE_ROOT, ROLE_TEACHER):
+        raise PermissionError("只有老师或管理员可以维护答题")
+    return actor
+
+
+def _quiz_question_out(row: sqlite3.Row | dict) -> dict:
+    data = dict(row)
+    data["options"] = _quiz_json_list(
+        data.get("options_json"), "题目选项"
+    )
+    data["correct_keys"] = [
+        str(key)
+        for key in _quiz_json_list(
+            data.get("correct_keys_json"), "正确答案"
+        )
+    ]
+    return data
+
+
+def _quiz_check_image(
+    con: sqlite3.Connection,
+    file_id,
+    actor: sqlite3.Row,
+) -> int | None:
+    if file_id in (None, "", 0):
+        return None
+    try:
+        clean_id = int(file_id)
+    except (TypeError, ValueError) as err:
+        raise ValueError("图片编号不正确") from err
+    row = con.execute("SELECT * FROM files WHERE id = ?", (clean_id,)).fetchone()
+    if row is None:
+        raise ValueError("找不到这张图片，请重新上传")
+    if (
+        actor["role"] != ROLE_ROOT
+        and row["uploaded_by_user_id"]
+        and int(row["uploaded_by_user_id"]) != int(actor["id"])
+    ):
+        raise PermissionError("不能使用其他老师上传的图片")
+    return clean_id
+
+
+def _normalize_quiz_question(
+    con: sqlite3.Connection,
+    actor: sqlite3.Row,
+    question_type: str,
+    stem_text: str,
+    stem_image_file_id,
+    options: list,
+    correct_keys: list,
+    explanation: str,
+) -> dict:
+    kind = (question_type or "").strip()
+    if kind not in QUIZ_TYPES:
+        raise ValueError("请选择题型")
+    clean_stem = (stem_text or "").strip()
+    clean_explanation = (explanation or "").strip()
+    clean_stem_image = _quiz_check_image(con, stem_image_file_id, actor)
+    raw_options = list(options or [])
+    if kind == "判断题":
+        if len(raw_options) != 2:
+            raise ValueError("判断题固定为“正确、错误”两项")
+    elif not 2 <= len(raw_options) <= 8:
+        raise ValueError("单选和多选需要 2～8 个选项")
+    if not clean_stem and clean_stem_image is None:
+        raise ValueError("题干文字和图片至少填写一项")
+
+    cleaned_options = []
+    key_map: dict[str, str] = {}
+    labels = "ABCDEFGH"
+    for index, raw in enumerate(raw_options):
+        if not isinstance(raw, dict):
+            raise ValueError("选项数据不正确")
+        old_key = str(raw.get("key") or labels[index]).strip().upper()
+        new_key = labels[index]
+        key_map[old_key] = new_key
+        text = str(raw.get("text") or "").strip()
+        image_id = _quiz_check_image(con, raw.get("image_file_id"), actor)
+        if not text and image_id is None:
+            raise ValueError(f"选项 {new_key} 的文字和图片至少填写一项")
+        if kind == "判断题" and text not in ("正确", "错误"):
+            raise ValueError("判断题选项只能是“正确”和“错误”")
+        cleaned_options.append(
+            {
+                "key": new_key,
+                "text": text,
+                "image_file_id": image_id,
+            }
+        )
+    if kind == "判断题" and [o["text"] for o in cleaned_options] != [
+        "正确",
+        "错误",
+    ]:
+        raise ValueError("判断题选项顺序必须是“正确、错误”")
+
+    raw_correct = [str(key).strip().upper() for key in (correct_keys or [])]
+    mapped_correct = sorted(
+        {key_map.get(key, key) for key in raw_correct if key}
+    )
+    available = {o["key"] for o in cleaned_options}
+    if not mapped_correct or any(key not in available for key in mapped_correct):
+        raise ValueError("请设置正确答案")
+    if kind in ("单选题", "判断题") and len(mapped_correct) != 1:
+        raise ValueError("单选题和判断题只能有一个正确答案")
+    return {
+        "question_type": kind,
+        "stem_text": clean_stem,
+        "stem_image_file_id": clean_stem_image,
+        "options": cleaned_options,
+        "correct_keys": mapped_correct,
+        "explanation": clean_explanation,
+    }
+
+
+def save_quiz_question(
+    user_id: int,
+    question_id: int | None,
+    question_type: str,
+    stem_text: str,
+    stem_image_file_id,
+    options: list,
+    correct_keys: list,
+    explanation: str = "",
+) -> int:
+    """新建或修改题目；老师只能维护自己创建的题目。"""
+    now_text = _quiz_now()
+    with _connect() as con:
+        actor = _quiz_actor(con, user_id)
+        clean = _normalize_quiz_question(
+            con,
+            actor,
+            question_type,
+            stem_text,
+            stem_image_file_id,
+            options,
+            correct_keys,
+            explanation,
+        )
+        options_json = json.dumps(
+            clean["options"], ensure_ascii=False, separators=(",", ":")
+        )
+        correct_json = json.dumps(
+            clean["correct_keys"], ensure_ascii=False, separators=(",", ":")
+        )
+        if question_id:
+            old = con.execute(
+                "SELECT * FROM quiz_questions WHERE id = ?", (int(question_id),)
+            ).fetchone()
+            if old is None:
+                raise ValueError("找不到这道题")
+            if actor["role"] != ROLE_ROOT and int(old["owner_user_id"]) != int(
+                actor["id"]
+            ):
+                raise PermissionError("只能修改自己创建的题目")
+            con.execute(
+                """UPDATE quiz_questions
+                      SET question_type = ?, stem_text = ?,
+                          stem_image_file_id = ?, options_json = ?,
+                          correct_keys_json = ?, explanation = ?, updated_at = ?
+                    WHERE id = ?""",
+                (
+                    clean["question_type"],
+                    clean["stem_text"],
+                    clean["stem_image_file_id"],
+                    options_json,
+                    correct_json,
+                    clean["explanation"],
+                    now_text,
+                    int(question_id),
+                ),
+            )
+            return int(question_id)
+        cur = con.execute(
+            """INSERT INTO quiz_questions
+                   (owner_user_id, question_type, stem_text, stem_image_file_id,
+                    options_json, correct_keys_json, explanation,
+                    created_at, updated_at)
+               VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                int(actor["id"]),
+                clean["question_type"],
+                clean["stem_text"],
+                clean["stem_image_file_id"],
+                options_json,
+                correct_json,
+                clean["explanation"],
+                now_text,
+                now_text,
+            ),
+        )
+        return int(cur.lastrowid)
+
+
+def list_quiz_questions(user_id: int, keyword: str = "") -> list[dict]:
+    with _connect() as con:
+        actor = _quiz_actor(con, user_id)
+        sql = "SELECT * FROM quiz_questions WHERE 1 = 1"
+        args: list[Any] = []
+        if actor["role"] != ROLE_ROOT:
+            sql += " AND owner_user_id = ?"
+            args.append(int(actor["id"]))
+        text = (keyword or "").strip()
+        if text:
+            like = f"%{text}%"
+            sql += " AND (stem_text LIKE ? OR explanation LIKE ? OR options_json LIKE ?)"
+            args += [like, like, like]
+        sql += " ORDER BY updated_at DESC, id DESC"
+        rows = con.execute(sql, args).fetchall()
+    return [_quiz_question_out(row) for row in rows]
+
+
+def get_quiz_question(user_id: int, question_id: int) -> dict | None:
+    with _connect() as con:
+        actor = _quiz_actor(con, user_id)
+        row = con.execute(
+            "SELECT * FROM quiz_questions WHERE id = ?", (int(question_id),)
+        ).fetchone()
+        if row is None:
+            return None
+        if actor["role"] != ROLE_ROOT and int(row["owner_user_id"]) != int(actor["id"]):
+            raise PermissionError("只能查看自己创建的题目")
+        return _quiz_question_out(row)
+
+
+def delete_quiz_question(user_id: int, question_id: int) -> None:
+    with _connect() as con:
+        actor = _quiz_actor(con, user_id)
+        row = con.execute(
+            "SELECT * FROM quiz_questions WHERE id = ?", (int(question_id),)
+        ).fetchone()
+        if row is None:
+            return
+        if actor["role"] != ROLE_ROOT and int(row["owner_user_id"]) != int(actor["id"]):
+            raise PermissionError("只能删除自己创建的题目")
+        # 已发布的任务保存了题目快照，旧图片可能仍被历史作答引用。
+        # 因此题目标题可以删除，图片文件先保留，避免破坏学生已完成的结果。
+        con.execute("DELETE FROM quiz_questions WHERE id = ?", (int(question_id),))
+
+
+def list_quiz_papers(user_id: int) -> list[dict]:
+    with _connect() as con:
+        actor = _quiz_actor(con, user_id)
+        sql = """SELECT p.*,
+                        COUNT(DISTINCT pq.question_id) AS question_count
+                   FROM quiz_papers p
+                   LEFT JOIN quiz_paper_questions pq ON pq.paper_id = p.id
+                  WHERE 1 = 1"""
+        args: list[Any] = []
+        if actor["role"] != ROLE_ROOT:
+            sql += " AND p.owner_user_id = ?"
+            args.append(int(actor["id"]))
+        sql += " GROUP BY p.id ORDER BY p.updated_at DESC, p.id DESC"
+        rows = con.execute(sql, args).fetchall()
+        output = []
+        for row in rows:
+            item = dict(row)
+            score_row = con.execute(
+                "SELECT COALESCE(SUM(points), 0) AS total FROM quiz_paper_questions WHERE paper_id = ?",
+                (int(row["id"]),),
+            ).fetchone()
+            published_row = con.execute(
+                "SELECT COUNT(*) AS c FROM quiz_assignments WHERE paper_id = ?",
+                (int(row["id"]),),
+            ).fetchone()
+            item["total_points"] = float(score_row["total"] or 0)
+            item["published_count"] = int(published_row["c"] or 0)
+            output.append(item)
+    return output
+
+
+def get_quiz_paper(user_id: int, paper_id: int) -> dict | None:
+    with _connect() as con:
+        actor = _quiz_actor(con, user_id)
+        row = con.execute(
+            "SELECT * FROM quiz_papers WHERE id = ?", (int(paper_id),)
+        ).fetchone()
+        if row is None:
+            return None
+        if actor["role"] != ROLE_ROOT and int(row["owner_user_id"]) != int(actor["id"]):
+            raise PermissionError("只能查看自己创建的试卷")
+        return dict(row)
+
+
+def list_quiz_paper_questions(paper_id: int) -> list[dict]:
+    with _connect() as con:
+        rows = con.execute(
+            """SELECT q.*, pq.points, pq.sort
+                 FROM quiz_paper_questions pq
+                 JOIN quiz_questions q ON q.id = pq.question_id
+                WHERE pq.paper_id = ?
+                ORDER BY pq.sort, q.id""",
+            (int(paper_id),),
+        ).fetchall()
+    return [_quiz_question_out(row) for row in rows]
+
+
+def create_quiz_paper(
+    user_id: int,
+    title: str,
+    note: str,
+    question_ids: list[int],
+) -> int:
+    clean_title = (title or "").strip()
+    if not clean_title:
+        raise ValueError("请填写试卷名称")
+    ids = list(dict.fromkeys(int(qid) for qid in (question_ids or []) if qid))
+    if not ids:
+        raise ValueError("请至少选择一道题")
+    now_text = _quiz_now()
+    with _connect() as con:
+        actor = _quiz_actor(con, user_id)
+        placeholders = ",".join("?" for _ in ids)
+        rows = con.execute(
+            f"SELECT id, owner_user_id FROM quiz_questions WHERE id IN ({placeholders})",
+            ids,
+        ).fetchall()
+        found = {int(row["id"]): int(row["owner_user_id"]) for row in rows}
+        if len(found) != len(ids):
+            raise ValueError("有些题目已经不存在，请重新选择")
+        if actor["role"] != ROLE_ROOT and any(
+            owner != int(actor["id"]) for owner in found.values()
+        ):
+            raise PermissionError("试卷里只能使用自己创建的题目")
+        cur = con.execute(
+            """INSERT INTO quiz_papers
+                   (owner_user_id, title, note, created_at, updated_at)
+               VALUES(?, ?, ?, ?, ?)""",
+            (
+                int(actor["id"]),
+                clean_title,
+                (note or "").strip(),
+                now_text,
+                now_text,
+            ),
+        )
+        paper_id = int(cur.lastrowid)
+        for sort, question_id in enumerate(ids):
+            con.execute(
+                """INSERT INTO quiz_paper_questions
+                       (paper_id, question_id, points, sort)
+                   VALUES(?, ?, 10, ?)""",
+                (paper_id, question_id, sort),
+            )
+        return paper_id
+
+
+def delete_quiz_paper(user_id: int, paper_id: int) -> None:
+    with _connect() as con:
+        actor = _quiz_actor(con, user_id)
+        row = con.execute(
+            "SELECT * FROM quiz_papers WHERE id = ?", (int(paper_id),)
+        ).fetchone()
+        if row is None:
+            return
+        if actor["role"] != ROLE_ROOT and int(row["owner_user_id"]) != int(actor["id"]):
+            raise PermissionError("只能删除自己创建的试卷")
+        con.execute("DELETE FROM quiz_papers WHERE id = ?", (int(paper_id),))
+
+
+def _quiz_can_assign_to_student(
+    con: sqlite3.Connection,
+    actor: sqlite3.Row,
+    student_id: int,
+) -> bool:
+    if actor["role"] == ROLE_ROOT:
+        return True
+    return bool(
+        con.execute(
+            """SELECT 1
+                 FROM students s
+                WHERE s.id = ? AND (
+                      s.owner_teacher_id = ?
+                      OR EXISTS(
+                          SELECT 1 FROM enrollments e
+                           WHERE e.student_id = s.id
+                             AND e.owner_teacher_id = ?
+                      )
+                      OR EXISTS(
+                          SELECT 1
+                            FROM attendance a
+                            JOIN lessons l ON l.id = a.lesson_id
+                           WHERE a.student_id = s.id
+                             AND l.teacher_id = ?
+                      )
+                )""",
+            (
+                int(student_id),
+                int(actor["id"]),
+                int(actor["id"]),
+                int(actor["id"]),
+            ),
+        ).fetchone()
+    )
+
+
+def _quiz_shuffle_question_options(question: dict, rng) -> dict:
+    """复制一道题并打乱选项；正确答案跟着原选项一起换编号。"""
+    result = dict(question)
+    options = [dict(option) for option in question.get("options", [])]
+    if (
+        question.get("question_type") not in ("单选题", "多选题")
+        or len(options) < 2
+    ):
+        result["options"] = options
+        result["correct_keys"] = list(question.get("correct_keys", []))
+        return result
+
+    original_order = [str(option["key"]) for option in options]
+    rng.shuffle(options)
+    if len(options) > 2 and [str(option["key"]) for option in options] == original_order:
+        options = options[1:] + options[:1]
+
+    labels = "ABCDEFGH"
+    key_map: dict[str, str] = {}
+    for index, option in enumerate(options):
+        old_key = str(option["key"])
+        new_key = labels[index]
+        key_map[old_key] = new_key
+        option["key"] = new_key
+    result["options"] = options
+    result["correct_keys"] = sorted(
+        key_map[str(key)]
+        for key in question.get("correct_keys", [])
+        if str(key) in key_map
+    )
+    return result
+
+
+def publish_quiz_paper(
+    user_id: int,
+    paper_id: int,
+    student_ids: list[int],
+) -> dict:
+    """发布时冻结题目快照；之后改题库不会改写已有任务。"""
+    clean_student_ids = list(
+        dict.fromkeys(int(sid) for sid in (student_ids or []) if sid)
+    )
+    if not clean_student_ids:
+        raise ValueError("请至少选择一名学生")
+    now_text = _quiz_now()
+    with _connect() as con:
+        actor = _quiz_actor(con, user_id)
+        paper = con.execute(
+            "SELECT * FROM quiz_papers WHERE id = ?", (int(paper_id),)
+        ).fetchone()
+        if paper is None:
+            raise ValueError("找不到这张试卷")
+        if actor["role"] != ROLE_ROOT and int(paper["owner_user_id"]) != int(actor["id"]):
+            raise PermissionError("只能发布自己创建的试卷")
+        rows = con.execute(
+            """SELECT q.*, pq.points, pq.sort
+                 FROM quiz_paper_questions pq
+                 JOIN quiz_questions q ON q.id = pq.question_id
+                WHERE pq.paper_id = ?
+                ORDER BY pq.sort, q.id""",
+            (int(paper_id),),
+        ).fetchall()
+        if not rows:
+            raise ValueError("试卷里还没有题目")
+        question_snapshots = []
+        max_score = 0.0
+        for row in rows:
+            question = _quiz_question_out(row)
+            points = float(question.pop("points") or 0)
+            max_score += points
+            question_snapshots.append(
+                {
+                    "id": int(question["id"]),
+                    "question_type": question["question_type"],
+                    "stem_text": question["stem_text"],
+                    "stem_image_file_id": question["stem_image_file_id"],
+                    "options": question["options"],
+                    "correct_keys": question["correct_keys"],
+                    "explanation": question["explanation"],
+                    "points": points,
+                }
+            )
+        shuffle_rng = secrets.SystemRandom()
+        created = 0
+        skipped: list[int] = []
+        for student_id in clean_student_ids:
+            if not _quiz_can_assign_to_student(con, actor, student_id):
+                raise PermissionError(f"无权给学员 {student_id} 发布答题")
+            snapshots = [
+                _quiz_shuffle_question_options(question, shuffle_rng)
+                for question in question_snapshots
+            ]
+            snapshot_json = json.dumps(
+                snapshots, ensure_ascii=False, separators=(",", ":")
+            )
+            cur = con.execute(
+                """INSERT OR IGNORE INTO quiz_assignments
+                       (paper_id, student_id, assigned_by_user_id,
+                        title_snapshot, question_snapshots_json,
+                        max_score, created_at)
+                   VALUES(?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    int(paper_id),
+                    student_id,
+                    int(actor["id"]),
+                    paper["title"],
+                    snapshot_json,
+                    max_score,
+                    now_text,
+                ),
+            )
+            if cur.rowcount:
+                created += 1
+            else:
+                skipped.append(student_id)
+    return {"created": created, "skipped": skipped}
+
+
+def list_student_quiz_assignments(student_id: int) -> list[dict]:
+    with _connect() as con:
+        rows = con.execute(
+            """SELECT a.*, t.id AS attempt_id, t.status AS attempt_status,
+                      t.score, t.submitted_at
+                 FROM quiz_assignments a
+                 LEFT JOIN quiz_attempts t ON t.assignment_id = a.id
+                WHERE a.student_id = ?
+                ORDER BY a.created_at DESC, a.id DESC""",
+            (int(student_id),),
+        ).fetchall()
+        output = []
+        for row in rows:
+            item = dict(row)
+            questions = _quiz_json_list(
+                item.get("question_snapshots_json"), "任务题目"
+            )
+            item["question_count"] = len(questions)
+            item["status"] = item.get("attempt_status") or "待作答"
+            item.pop("question_snapshots_json", None)
+            output.append(item)
+    return output
+
+
+def get_quiz_assignment(assignment_id: int) -> dict | None:
+    with _connect() as con:
+        row = con.execute(
+            "SELECT * FROM quiz_assignments WHERE id = ?", (int(assignment_id),)
+        ).fetchone()
+    if row is None:
+        return None
+    output = dict(row)
+    output["questions"] = _quiz_json_list(
+        output.get("question_snapshots_json"), "任务题目"
+    )
+    return output
+
+
+def start_quiz_attempt(assignment_id: int, student_id: int) -> int:
+    with _connect() as con:
+        assignment = con.execute(
+            "SELECT * FROM quiz_assignments WHERE id = ? AND student_id = ?",
+            (int(assignment_id), int(student_id)),
+        ).fetchone()
+        if assignment is None:
+            raise PermissionError("这个答题任务不属于当前学生")
+        existing = con.execute(
+            "SELECT id FROM quiz_attempts WHERE assignment_id = ?",
+            (int(assignment_id),),
+        ).fetchone()
+        if existing is not None:
+            return int(existing["id"])
+        cur = con.execute(
+            """INSERT INTO quiz_attempts
+                   (assignment_id, student_id, status, answers_json, results_json,
+                    score, max_score, started_at, submitted_at)
+               VALUES(?, ?, '进行中', '{}', '[]', 0, ?, ?, '')""",
+            (
+                int(assignment_id),
+                int(student_id),
+                float(assignment["max_score"] or 0),
+                _quiz_now(),
+            ),
+        )
+        return int(cur.lastrowid)
+
+
+def save_quiz_answers(attempt_id: int, student_id: int, answers: dict) -> None:
+    clean_answers: dict[str, list[str]] = {}
+    for question_id, value in (answers or {}).items():
+        values = value if isinstance(value, (list, tuple, set)) else [value]
+        keys = sorted({str(key).strip().upper() for key in values if key})
+        if keys:
+            clean_answers[str(int(question_id))] = keys
+    with _connect() as con:
+        attempt = con.execute(
+            "SELECT * FROM quiz_attempts WHERE id = ? AND student_id = ?",
+            (int(attempt_id), int(student_id)),
+        ).fetchone()
+        if attempt is None:
+            raise PermissionError("找不到这次作答")
+        if attempt["status"] != "进行中":
+            raise ValueError("这份答题已经交卷")
+        con.execute(
+            "UPDATE quiz_attempts SET answers_json = ? WHERE id = ?",
+            (
+                json.dumps(
+                    clean_answers, ensure_ascii=False, separators=(",", ":")
+                ),
+                int(attempt_id),
+            ),
+        )
+
+
+def get_quiz_attempt(student_id: int, attempt_id: int) -> dict | None:
+    with _connect() as con:
+        row = con.execute(
+            """SELECT t.*, a.title_snapshot, a.question_snapshots_json,
+                      a.max_score AS assignment_max_score
+                 FROM quiz_attempts t
+                 JOIN quiz_assignments a ON a.id = t.assignment_id
+                WHERE t.id = ? AND t.student_id = ?""",
+            (int(attempt_id), int(student_id)),
+        ).fetchone()
+    if row is None:
+        return None
+    output = dict(row)
+    output["answers"] = _quiz_json_dict(output.get("answers_json"), "作答")
+    output["results"] = _quiz_json_list(output.get("results_json"), "判题结果")
+    output["questions"] = _quiz_json_list(
+        output.get("question_snapshots_json"), "任务题目"
+    )
+    output["max_score"] = float(
+        output.get("max_score") or output.get("assignment_max_score") or 0
+    )
+    output["score"] = float(output.get("score") or 0)
+    return output
+
+
+def submit_quiz_attempt(
+    attempt_id: int,
+    student_id: int,
+    answers: dict,
+) -> dict:
+    save_quiz_answers(attempt_id, student_id, answers)
+    with _connect() as con:
+        row = con.execute(
+            """SELECT t.*, a.question_snapshots_json
+                 FROM quiz_attempts t
+                 JOIN quiz_assignments a ON a.id = t.assignment_id
+                WHERE t.id = ? AND t.student_id = ?""",
+            (int(attempt_id), int(student_id)),
+        ).fetchone()
+        if row is None:
+            raise PermissionError("找不到这次作答")
+        if row["status"] == "已交卷":
+            return get_quiz_attempt(student_id, attempt_id) or {}
+        questions = _quiz_json_list(
+            row["question_snapshots_json"], "任务题目"
+        )
+        stored_answers = _quiz_json_dict(row["answers_json"], "作答")
+        results = []
+        score = 0.0
+        max_score = 0.0
+        for question in questions:
+            qid = str(question["id"])
+            points = float(question.get("points") or 0)
+            correct_keys = sorted(
+                str(key).upper() for key in question.get("correct_keys", [])
+            )
+            selected = sorted(
+                str(key).upper() for key in stored_answers.get(qid, [])
+            )
+            correct = selected == correct_keys
+            earned = points if correct else 0.0
+            score += earned
+            max_score += points
+            results.append(
+                {
+                    "question_id": int(question["id"]),
+                    "correct": correct,
+                    "selected": selected,
+                    "correct_keys": correct_keys,
+                    "earned": earned,
+                    "points": points,
+                }
+            )
+        con.execute(
+            """UPDATE quiz_attempts
+                  SET status = '已交卷', results_json = ?, score = ?,
+                      max_score = ?, submitted_at = ?
+                WHERE id = ?""",
+            (
+                json.dumps(results, ensure_ascii=False, separators=(",", ":")),
+                score,
+                max_score,
+                _quiz_now(),
+                int(attempt_id),
+            ),
+        )
+    return get_quiz_attempt(student_id, attempt_id) or {}
+
+
+def list_quiz_attempts(user_id: int, limit: int = 100) -> list[dict]:
+    """老师看自己发布的作答，管理员看全部。"""
+    with _connect() as con:
+        actor = _quiz_actor(con, user_id)
+        sql = """SELECT t.*, a.title_snapshot, a.paper_id,
+                        s.name AS student_name, u.display_name AS assigned_by_name
+                   FROM quiz_attempts t
+                   JOIN quiz_assignments a ON a.id = t.assignment_id
+                   JOIN students s ON s.id = t.student_id
+              LEFT JOIN users u ON u.id = a.assigned_by_user_id
+                  WHERE 1 = 1"""
+        args: list[Any] = []
+        if actor["role"] != ROLE_ROOT:
+            sql += " AND a.assigned_by_user_id = ?"
+            args.append(int(actor["id"]))
+        sql += " ORDER BY t.submitted_at DESC, t.started_at DESC, t.id DESC LIMIT ?"
+        args.append(max(1, int(limit)))
+        rows = con.execute(sql, args).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_quiz_attempt_for_author(user_id: int, attempt_id: int) -> dict | None:
+    with _connect() as con:
+        actor = _quiz_actor(con, user_id)
+        sql = """SELECT t.id, t.student_id, t.status, t.answers_json,
+                        t.results_json, t.score, t.max_score,
+                        t.started_at, t.submitted_at,
+                        a.title_snapshot, a.question_snapshots_json,
+                        a.assigned_by_user_id, s.name AS student_name
+                   FROM quiz_attempts t
+                   JOIN quiz_assignments a ON a.id = t.assignment_id
+                   JOIN students s ON s.id = t.student_id
+                  WHERE t.id = ?"""
+        args: list[Any] = [int(attempt_id)]
+        if actor["role"] != ROLE_ROOT:
+            sql += " AND a.assigned_by_user_id = ?"
+            args.append(int(actor["id"]))
+        row = con.execute(sql, args).fetchone()
+    if row is None:
+        return None
+    output = dict(row)
+    output["answers"] = _quiz_json_dict(output.get("answers_json"), "作答")
+    output["results"] = _quiz_json_list(output.get("results_json"), "判题结果")
+    output["questions"] = _quiz_json_list(
+        output.get("question_snapshots_json"), "任务题目"
+    )
+    return output
 
 
 def next_lesson_for(student_id: int, day: str, start_time: str = "") -> dict | None:
@@ -7575,6 +8493,17 @@ def delete_file(file_id: int) -> None:
             pass
 
 
+def set_file_owner(file_id: int, owner_type: str, owner_id: int) -> None:
+    """题目先按草稿上传图片，保存成功后再把文件归到正式记录。"""
+    with _connect() as con:
+        cur = con.execute(
+            "UPDATE files SET owner_type = ?, owner_id = ? WHERE id = ?",
+            (owner_type, int(owner_id), int(file_id)),
+        )
+        if cur.rowcount != 1:
+            raise ValueError("找不到这张图片")
+
+
 def file_url(file_row: dict) -> str:
     # assets 目录就指到 data/files，所以文件直接挂在网站根上
     return f"/{file_row['stored_name']}"
@@ -7593,28 +8522,33 @@ def human_size(size: int) -> str:
 
 
 def hour_alerts() -> list[dict]:
-    """剩余课时不够、需要提醒的孩子（只看设置了提醒的账户）。"""
+    """剩余课时换算后不足三节课的孩子（只看设置了提醒的账户）。"""
     out = []
     for student in list_students():
         if student["status"] == "离校":
             continue
-        for account in get_accounts(student["id"]):
-            if not account["warn"] or account["unlimited"]:
-                continue
-            if not account["charged"]:
-                continue
-            if account["balance"] <= WARN_BALANCE:
-                out.append(
-                    {
-                        "student_id": student["id"],
-                        "student": student["name"],
-                        "grade": student["grade"],
-                        "phone": student["phone"],
-                        "account": account["name"],
-                        "balance": account["balance"],
-                    }
-                )
-    out.sort(key=lambda a: (a["balance"], a["student"]))
+        for account in warning_accounts(get_accounts(student["id"])):
+            out.append(
+                {
+                    "student_id": student["id"],
+                    "student": student["name"],
+                    "grade": student["grade"],
+                    "phone": student["phone"],
+                    "account": account["name"],
+                    "balance": account["balance"],
+                    "remaining_lessons": account["remaining_lessons"],
+                    "lesson_minutes": account["lesson_minutes"],
+                }
+            )
+    out.sort(
+        key=lambda a: (
+            a["remaining_lessons"]
+            if a["remaining_lessons"] is not None
+            else float("inf"),
+            a["balance"],
+            a["student"],
+        )
+    )
     return out
 
 
