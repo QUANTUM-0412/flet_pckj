@@ -455,6 +455,7 @@ CREATE TABLE IF NOT EXISTS trials (
     wechat_added INTEGER NOT NULL DEFAULT 0,
     experience_level TEXT NOT NULL DEFAULT '',
     other_classes TEXT  NOT NULL DEFAULT '',
+    other_classes_note TEXT NOT NULL DEFAULT '',
     area        TEXT    NOT NULL DEFAULT '',
     campus      TEXT    NOT NULL DEFAULT '',
     pickup_caregiver TEXT NOT NULL DEFAULT '',
@@ -1212,6 +1213,7 @@ def _migrate(con: sqlite3.Connection) -> None:
         "nickname",
         "experience_level",
         "other_classes",
+        "other_classes_note",
         "area",
         "campus",
         "pickup_caregiver",
@@ -8386,6 +8388,11 @@ def _trial_extended_values(
             "在读课外班",
             TRIAL_OTHER_CLASSES,
         ),
+        "other_classes_note": text(
+            "other_classes_note",
+            "其他课外班内容",
+            100,
+        ),
         "area": text("area", "居住片区", 80),
         "campus": text("campus", "意向校区", 80),
         "pickup_caregiver": choice(
@@ -8674,6 +8681,7 @@ def trial_counts() -> dict[str, int]:
 
 def delete_trial(trial_id: int) -> None:
     with _connect() as con:
+        _remove_files(con, "trial", int(trial_id))
         con.execute("DELETE FROM trials WHERE id = ?", (trial_id,))
 
 

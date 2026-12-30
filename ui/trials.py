@@ -767,6 +767,13 @@ class TrialsMixin:
                     color=ft.Colors.GREY_600,
                 )
             )
+        other_classes_text = str(t.get("other_classes") or "")
+        other_note = str(t.get("other_classes_note") or "").strip()
+        if "其他" in other_classes_text and other_note:
+            other_classes_text = other_classes_text.replace(
+                "其他",
+                f"其他（{other_note}）",
+            )
         profile_bits = [
             "已加微信" if t.get("wechat_added") else "",
             (
@@ -775,8 +782,8 @@ class TrialsMixin:
                 else ""
             ),
             (
-                f"在读课外班：{t['other_classes']}"
-                if t.get("other_classes")
+                f"在读课外班：{other_classes_text}"
+                if other_classes_text
                 else ""
             ),
             f"片区：{t['area']}" if t.get("area") else "",
@@ -965,6 +972,13 @@ class TrialsMixin:
         current = db.get_trial(int(trial["id"])) or dict(trial)
         selected_photos: list[bytes] = []
         selected_names: list[str] = []
+        for photo in db.list_files("trial", int(current["id"]), "照片")[:4]:
+            try:
+                raw = (db.UPLOAD_DIR / photo["stored_name"]).read_bytes()
+            except OSError:
+                continue
+            selected_photos.append(raw)
+            selected_names.append(str(photo.get("filename") or "试听照片"))
         highlight = _tf(
             "试听课评／老师寄语",
             current.get("trial_review") or "",
@@ -977,9 +991,14 @@ class TrialsMixin:
         )
         trial_subject = str(current.get("trial_subject") or "").strip()
         photo_note = ft.Text(
-            "还没选照片。最多 4 张；第一张是主图，其余排成底部作品小图。",
+            (
+                f"已使用试听课堂照片 {len(selected_photos)} 张："
+                + "、".join(selected_names)
+            )
+            if selected_photos
+            else "还没选照片。可在试听编辑页长期保存课堂照片，也可以这次临时选择。",
             size=11,
-            color=ft.Colors.GREY_600,
+            color=ft.Colors.BLUE_700 if selected_photos else ft.Colors.GREY_600,
         )
 
         def picked(files: list) -> None:
@@ -1427,6 +1446,35 @@ class TrialsMixin:
             (name, ft.Checkbox(label=name, value=name in current_classes))
             for name in db.TRIAL_OTHER_CLASSES
         ]
+        other_class_box = next(
+            (
+                box
+                for label, box in class_checks
+                if label == "其他"
+            ),
+            None,
+        )
+        other_classes_note = _tf(
+            "其他课外班是什么",
+            seed.get("other_classes_note") or "",
+            width=DIALOG_WIDTH,
+            visible=bool(
+                seed.get("other_classes_note")
+                or (other_class_box is not None and other_class_box.value)
+            ),
+            hint_text="例如：围棋、机器人搭建、书法",
+            max_length=100,
+        )
+
+        def refresh_other_class_note(e=None) -> None:
+            if other_class_box is None:
+                return
+            other_classes_note.visible = bool(other_class_box.value)
+            if e is not None:
+                other_classes_note.update()
+
+        if other_class_box is not None:
+            other_class_box.on_change = refresh_other_class_note
         area = _tf(
             "居住片区／方便区域",
             seed.get("area") or "",
@@ -1601,6 +1649,17 @@ class TrialsMixin:
                 trial_subject.error = "请选择这次试听的科目"
                 trial_subject.update()
                 return
+            other_classes_note.error = None
+            other_selected = bool(
+                other_class_box is not None and other_class_box.value
+            )
+            if other_selected and not (
+                other_classes_note.value or ""
+            ).strip():
+                other_classes_note.visible = True
+                other_classes_note.error = "请填写其他课外班是什么"
+                other_classes_note.update()
+                return
             follow_day = (next_follow_up.value or "").strip()
             if follow_day:
                 try:
@@ -1661,6 +1720,11 @@ class TrialsMixin:
                 "experience_level": experience.value or "",
                 "other_classes": "、".join(
                     label for label, box in class_checks if box.value
+                ),
+                "other_classes_note": (
+                    (other_classes_note.value or "").strip()
+                    if other_selected
+                    else ""
                 ),
                 "area": area.value or "",
                 "campus": campus.value or "",
@@ -1797,6 +1861,49 @@ class TrialsMixin:
                 spacing=8,
             ),
         )
+        if editing:
+            trial_photos = db.list_files(
+                "trial",
+                int(trial["id"]),
+                "照片",
+            )
+            photo_section = self._section(
+                f"试听课堂照片（{len(trial_photos)} 张）",
+                ft.Column(
+                    [
+                        self._photo_strip(
+                            int(trial["id"]),
+                            trial_photos,
+                            owner_type="trial",
+                            add_label="加试听照片",
+                            editable=True,
+                            action=ft.Button(
+                                "做试听海报",
+                                icon=ft.Icons.AUTO_AWESOME,
+                                on_click=lambda e, row=trial: (
+                                    self._open_trial_poster_dialog(row)
+                                ),
+                            ),
+                        ),
+                        ft.Text(
+                            "照片会长期保存在这条试听记录里，自动压缩并显示缩略图；"
+                            "点缩略图可以看大图或删除，做海报时自动使用前 4 张。",
+                            size=11,
+                            color=ft.Colors.GREY_600,
+                        ),
+                    ],
+                    spacing=8,
+                ),
+            )
+        else:
+            photo_section = self._section(
+                "试听课堂照片",
+                ft.Text(
+                    "先保存这条试听记录，再回到编辑页就能上传孩子的试听课堂照片。",
+                    size=12,
+                    color=ft.Colors.GREY_600,
+                ),
+            )
         intake_section = self._section(
             "试听前沟通",
             ft.Column(
@@ -1810,43 +1917,53 @@ class TrialsMixin:
                             competition,
                         ]
                     ),
-                    ft.Row(
+                    ft.Column(
                         [
                             ft.Text(
                                 "现在上的课外班（可多选）",
                                 size=12,
                                 color=ft.Colors.GREY_700,
-                                width=170,
                             ),
                             ft.Row(
-                                [box for _label, box in class_checks],
-                                spacing=8,
+                                [
+                                    ft.Container(
+                                        box,
+                                        width=124,
+                                    )
+                                    for _label, box in class_checks
+                                ],
+                                spacing=4,
                                 run_spacing=2,
                                 wrap=True,
-                                expand=True,
                             ),
                         ],
-                        vertical_alignment=ft.CrossAxisAlignment.START,
+                        spacing=3,
+                        tight=True,
                     ),
-                    ft.Row(
+                    ft.Column(
                         [
                             ft.Text(
                                 "希望孩子获得什么（可多选）",
                                 size=12,
                                 color=ft.Colors.GREY_700,
-                                width=170,
                             ),
                             ft.Row(
-                                [box for _label, box in goal_checks],
-                                spacing=8,
+                                [
+                                    ft.Container(
+                                        box,
+                                        width=148,
+                                    )
+                                    for _label, box in goal_checks
+                                ],
+                                spacing=4,
                                 run_spacing=2,
                                 wrap=True,
-                                expand=True,
                             ),
                         ],
-                        vertical_alignment=ft.CrossAxisAlignment.START,
+                        spacing=3,
+                        tight=True,
                     ),
-                    grid([main_concern]),
+                    grid([other_classes_note, main_concern]),
                 ],
                 spacing=10,
             ),
@@ -1905,6 +2022,7 @@ class TrialsMixin:
             [
                 basic_section,
                 schedule_section,
+                photo_section,
                 intake_section,
                 follow_section,
                 review_section,

@@ -2030,6 +2030,14 @@ find_checkbox(dlg, "已加微信").value = True
 find_dropdown(dlg, "编程经历").value = "体验过几节课"
 find_checkbox(dlg, "美术").value = True
 find_checkbox(dlg, "学科辅导").value = True
+other_class_box = find_checkbox(dlg, "其他")
+other_class_box.value = True
+other_class_box.on_change(Evt(other_class_box))
+ok(
+    find_field(dlg, "其他课外班是什么").visible,
+    "勾选课外班「其他」时会出现具体内容填写框",
+)
+find_field(dlg, "其他课外班是什么").value = "围棋"
 find_field(dlg, "居住片区／方便区域").value = "城东片区"
 find_field(dlg, "意向校区").value = "总校区"
 find_dropdown(dlg, "主要学习安排和接送人").value = "爸爸妈妈"
@@ -2085,7 +2093,8 @@ ok(
     and trials[0]["nickname"] == "贤贤"
     and trials[0]["wechat_added"] == 1
     and trials[0]["experience_level"] == "体验过几节课"
-    and trials[0]["other_classes"] == "美术、学科辅导"
+    and trials[0]["other_classes"] == "美术、学科辅导、其他"
+    and trials[0]["other_classes_note"] == "围棋"
     and trials[0]["area"] == "城东片区"
     and trials[0]["campus"] == "总校区"
     and trials[0]["pickup_caregiver"] == "爸爸妈妈"
@@ -2107,10 +2116,15 @@ ok(find_text(page.controls[0], "试过核桃，妈妈是老师"), "备注也能�
 ok(
     find_text(page.controls[0], "试听 GPL")
     and find_text(page.controls[0], "编程经历：体验过几节课")
+    and find_text(page.controls[0], "其他（围棋）")
     and find_text(page.controls[0], "家长期待：动手能力、逻辑思维")
     and find_text(page.controls[0], "意向：高")
     and find_text(page.controls[0], "下一步：发体验报告并邀约报名"),
     "试听卡一眼看到科目、孩子需求、意向和下一步",
+)
+trial_photo_buffer = io.BytesIO()
+_TrialImage.new("RGB", (800, 600), (75, 145, 215)).save(
+    trial_photo_buffer, "JPEG", quality=90
 )
 app._open_trial_dialog(trials[0])
 edit_trial_page = page.controls[0]
@@ -2118,8 +2132,42 @@ ok(
     find_text(edit_trial_page, "编辑试听记录 · 徐在贤")
     and find_field(edit_trial_page, "孩子姓名 *").value == "徐在贤"
     and find_dropdown(edit_trial_page, "试听科目 *").value == "GPL"
-    and find_dropdown(edit_trial_page, "试听后意向").value == "高",
+    and find_dropdown(edit_trial_page, "试听后意向").value == "高"
+    and find_text(edit_trial_page, "试听课堂照片（0 张）")
+    and find_button(edit_trial_page, "加试听照片") is not None,
     "编辑试听也在独立页面打开，原资料完整回显",
+)
+click(edit_trial_page, "加试听照片")
+app._on_files_picked(
+    SimpleNamespace(
+        files=[
+            SimpleNamespace(
+                name="试听课堂.jpg",
+                bytes=trial_photo_buffer.getvalue(),
+            )
+        ]
+    )
+)
+edit_trial_page = page.controls[0]
+saved_trial_photos = db.list_files("trial", trials[0]["id"], "照片")
+trial_photo_path = (
+    db.UPLOAD_DIR / saved_trial_photos[0]["stored_name"]
+    if saved_trial_photos
+    else None
+)
+ok(
+    len(saved_trial_photos) == 1
+    and saved_trial_photos[0]["filename"] == "试听课堂.jpg"
+    and saved_trial_photos[0]["stored_name"].startswith("photo_l")
+    and trial_photo_path is not None
+    and trial_photo_path.exists()
+    and find_text(edit_trial_page, "试听课堂照片（1 张）")
+    and any(
+        isinstance(control, ft.Image)
+        and str(control.src) == db.file_url(saved_trial_photos[0])
+        for control in walk(edit_trial_page)
+    ),
+    "试听编辑页能持久保存孩子课堂照片，并显示缩略图和数量",
 )
 app._close_trial_page()
 ok(
@@ -2149,13 +2197,13 @@ ok(
         and control.label == "体验科目（决定海报配色）"
         for control in walk(trial_poster_dialog)
     )
+    and find_text(
+        trial_poster_dialog,
+        "已使用试听课堂照片 1 张：试听课堂.jpg",
+    )
     and find_button(trial_poster_dialog, "保存课评") is not None
     and find_button(trial_poster_dialog, "生成试听海报") is not None,
-    "试听海报自动使用已保存的试听科目，不再每次临时选风格",
-)
-trial_photo_buffer = io.BytesIO()
-_TrialImage.new("RGB", (800, 600), (75, 145, 215)).save(
-    trial_photo_buffer, "JPEG", quality=90
+    "试听海报自动使用已保存的试听科目和试听课堂照片",
 )
 click(trial_poster_dialog, "选择照片")
 app._on_files_picked(
@@ -2409,6 +2457,12 @@ except AssertionError:
 ok(has_link, "转过的记录显示「看学员」")
 db.delete_trial(trial["id"])
 ok(db.list_trials() == [], "试听记录能删掉")
+ok(
+    db.list_files("trial", trial["id"], "照片") == []
+    and trial_photo_path is not None
+    and not trial_photo_path.exists(),
+    "删除试听记录时，保存的试听课堂照片也一起清理",
+)
 ok(len(db.list_students()) == student_count + 1, "删试听记录不影响正式档案")
 db.delete_student(new_sid)
 db.delete_user(trial_teacher)
