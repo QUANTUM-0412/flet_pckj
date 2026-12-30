@@ -2064,11 +2064,24 @@ ok(
     == [],
     "周一默认不生成任何试听时段",
 )
-future_calendar = db.trial_calendar_day("2027-01-05")
+new_year_2027 = db.trial_calendar_day("2027-01-01")
+workday_2027 = db.trial_calendar_day("2027-01-05")
+ok(
+    new_year_2027["is_open"]
+    and not new_year_2027["warning"]
+    and new_year_2027["kind"] == "非上学日"
+    and new_year_2027["earliest_time"] == "08:00"
+    and "元旦" in new_year_2027["label"]
+    and workday_2027["is_open"]
+    and workday_2027["kind"] == "上学日"
+    and workday_2027["earliest_time"] == "16:00",
+    "节假日库已支持 2027 年：元旦按假期、普通工作日按上学日",
+)
+future_calendar = db.trial_calendar_day("2028-01-05")
 ok(
     not future_calendar["is_open"]
     and bool(future_calendar["warning"]),
-    "节假日库没有下一年数据时停止猜测并提示更新",
+    "以后年份还没有数据时仍会停止猜测并提示更新",
 )
 
 trial_lesson = db.create_lesson(
