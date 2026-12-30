@@ -29,6 +29,8 @@ class TrialsMixin:
     """试听记录（ClassHoursApp 的一部分）。"""
 
     def _trials_view(self) -> ft.Column:
+        if self.trial_editor_open:
+            return self._trial_editor_view()
         all_trials = db.list_trials()
         trials = db.list_trials(self.trial_filter)
         today_iso = date.today().isoformat()
@@ -869,21 +871,6 @@ class TrialsMixin:
             )
         if t["note"]:
             lines.append(ft.Text(t["note"], size=12, color=ft.Colors.GREY_700))
-        if (t.get("trial_review") or "").strip():
-            lines.append(
-                ft.Container(
-                    ft.Text(
-                        "试听课评：" + str(t["trial_review"]),
-                        size=13,
-                        color=ft.Colors.BLUE_900,
-                        weight=ft.FontWeight.W_500,
-                    ),
-                    padding=ft.Padding.symmetric(horizontal=10, vertical=8),
-                    border_radius=9,
-                    bgcolor=ft.Colors.BLUE_50,
-                )
-            )
-
         buttons = []
         if t["student_id"]:
             buttons.append(
@@ -1293,8 +1280,35 @@ class TrialsMixin:
         *,
         prefill: dict | None = None,
     ) -> None:
+        """打开独立的试听编辑页；从课程点进来时，返回仍回课程。"""
+        self.trial_editor_return_tab = self.tab
+        self.trial_editor_open = True
+        self.trial_editor_id = int(trial["id"]) if trial is not None else None
+        self.trial_editor_prefill = dict(prefill or {})
+        self.tab = 2
+        self.render()
+
+    def _close_trial_page(self, e=None) -> None:
+        return_tab = self.trial_editor_return_tab
+        self.trial_editor_open = False
+        self.trial_editor_id = None
+        self.trial_editor_prefill = None
+        self.tab = return_tab
+        self.render()
+
+    def _trial_editor_view(self) -> ft.Column:
+        trial = (
+            db.get_trial(self.trial_editor_id)
+            if self.trial_editor_id is not None
+            else None
+        )
+        if self.trial_editor_id is not None and trial is None:
+            self._toast("这条试听记录找不到了")
+            self._close_trial_page()
+            return self._trials_view()
+        prefill = dict(self.trial_editor_prefill or {})
         editing = trial is not None
-        seed = dict(trial or prefill or {})
+        seed = dict(trial or prefill)
         name = _tf(
             "孩子姓名 *",
             trial["name"] if editing else "",
@@ -1510,6 +1524,16 @@ class TrialsMixin:
             min_lines=3,
             max_lines=6,
         )
+        trial_review = _tf(
+            "试听课评／老师寄语",
+            trial.get("trial_review") if editing else "",
+            width=DIALOG_WIDTH,
+            multiline=True,
+            min_lines=4,
+            max_lines=8,
+            max_length=db.TRIAL_REVIEW_MAX_CHARS,
+            hint_text="填写观察到的课堂表现、亮点和给家长的建议；内容用于试听海报。",
+        )
 
         def refresh_slots(update: bool = False, reset: bool = False) -> None:
             day = (trial_on.value or "").strip()
@@ -1659,121 +1683,240 @@ class TrialsMixin:
             try:
                 if editing:
                     db.update_trial(trial["id"], data)
-                    self._finish("试听记录已更新")
+                    db.save_trial_review(
+                        int(trial["id"]),
+                        trial_review.value or "",
+                    )
+                    done_message = "试听记录已更新"
                 else:
-                    db.create_trial(data)
-                    self._finish("试听已经排好，时间是 1 小时")
+                    new_trial_id = db.create_trial(data)
+                    db.save_trial_review(
+                        new_trial_id,
+                        trial_review.value or "",
+                    )
+                    done_message = "试听已经排好，时间是 1 小时"
             except ValueError as err:
                 trial_time.error = str(err)
                 trial_time.update()
+                return
+            self._close_trial_page()
+            self._toast(done_message)
 
-        def group_tile(
-            title: str,
-            subtitle: str,
-            controls: list[ft.Control],
-        ) -> ft.ExpansionTile:
-            return ft.ExpansionTile(
-                title=ft.Text(title, size=14, weight=ft.FontWeight.W_600),
-                subtitle=ft.Text(
-                    subtitle,
-                    size=11,
-                    color=ft.Colors.GREY_600,
-                ),
-                expanded=False,
-                dense=True,
-                min_tile_height=58,
-                collapsed_bgcolor=ft.Colors.GREY_50,
-                bgcolor=ft.Colors.GREY_50,
-                controls_padding=ft.Padding.only(
-                    left=8,
-                    right=8,
-                    bottom=10,
-                ),
-                controls=[
-                    ft.Column(controls, spacing=8, tight=True),
-                ],
-            )
-
-        intake_tile = group_tile(
-            "试听前沟通（选填，帮助推荐和成交）",
-            "编程经历 · 课外班 · 接送人 · 家长期待 · 最想解决的问题",
-            [
-                experience,
-                ft.Text("现在上的课外班（可多选）", size=12, color=ft.Colors.GREY_700),
-                ft.Row(
-                    [box for _label, box in class_checks],
-                    spacing=8,
-                    run_spacing=2,
-                    wrap=True,
-                ),
-                area,
-                campus,
-                caregiver,
-                competition,
-                ft.Text("希望孩子获得什么（可多选）", size=12, color=ft.Colors.GREY_700),
-                ft.Row(
-                    [box for _label, box in goal_checks],
-                    spacing=8,
-                    run_spacing=2,
-                    wrap=True,
-                ),
-                main_concern,
-            ],
-        )
-        follow_tile = group_tile(
-            "试听后建议与下一步跟进",
-            "意向等级 · 推荐级别 · 下一步行动 · 跟进日期 · 未报名原因",
-            [
-                intent,
-                recommended_level,
-                next_follow_up,
-                next_action,
-                lost_reason,
-                ft.Text(
-                    "推荐级别用于告诉家长从哪里开始；下次跟进日期会进入列表提醒。",
-                    size=11,
-                    color=ft.Colors.GREY_600,
-                ),
-            ],
-        )
-
-        body = self._form_column(
-            [
-                name,
-                nickname,
-                grade,
-                school_box,
-                gender,
-                parent,
-                phone,
-                wechat_added,
-                source,
-                status,
-                owner,
-                trial_subject,
-                trial_on,
-                trial_teacher,
-                trial_time,
-                appointment,
-                ft.Text(
-                    "试听统一 1 小时，从 19:30 往前每小时一档；"
-                    "工作日从 16:30 开始。周末和假期按试听日历判断。",
-                    size=11,
-                    color=ft.Colors.GREY_600,
-                ),
-                intake_tile,
-                follow_tile,
-                note,
-            ],
-            scroll=True,
-        )
-        self._show(
-            self._dialog(
-                "编辑试听记录" if editing else "新增试听",
-                body,
+        def grid(controls: list[ft.Control]) -> ft.ResponsiveRow:
+            return ft.ResponsiveRow(
                 [
-                    ft.TextButton("取消", on_click=self._close),
-                    ft.Button("保存", on_click=save),
+                    ft.Container(
+                        control,
+                        col={"xs": 12, "sm": 6, "lg": 4},
+                    )
+                    for control in controls
                 ],
+                spacing=12,
+                run_spacing=12,
             )
+
+        title = (
+            f"编辑试听记录 · {trial['name']}"
+            if editing
+            else "新增试听"
+        )
+        subtitle = (
+            "基本信息、试听安排、家长沟通和试后跟进都在这一个页面维护。"
+            if editing
+            else "先把试听排好，也可以同时补充家长需求；保存后自动进入试听列表和课程。"
+        )
+        page_head = ft.Row(
+            [
+                ft.TextButton(
+                    "返回",
+                    icon=ft.Icons.ARROW_BACK,
+                    on_click=self._close_trial_page,
+                ),
+                ft.Column(
+                    [
+                        ft.Text(
+                            title,
+                            size=20,
+                            weight=ft.FontWeight.BOLD,
+                        ),
+                        ft.Text(
+                            subtitle,
+                            size=12,
+                            color=ft.Colors.GREY_600,
+                        ),
+                    ],
+                    spacing=2,
+                    expand=True,
+                ),
+                ft.Button(
+                    "保存试听",
+                    icon=ft.Icons.SAVE_OUTLINED,
+                    on_click=save,
+                ),
+            ],
+            spacing=10,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+        basic_section = self._section(
+            "基本信息",
+            grid(
+                [
+                    name,
+                    nickname,
+                    grade,
+                    school_box,
+                    gender,
+                    parent,
+                    phone,
+                    wechat_added,
+                    source,
+                    status,
+                    owner,
+                    trial_subject,
+                ]
+            ),
+        )
+        schedule_fields = [
+            trial_on,
+            trial_teacher,
+            trial_time,
+        ]
+        if editing:
+            schedule_fields.append(appointment)
+        schedule_section = self._section(
+            "试听安排",
+            ft.Column(
+                [
+                    grid(schedule_fields),
+                    ft.Text(
+                        "试听固定 1 小时；工作日从 16:30 开始，周末和假期按试听日历判断。",
+                        size=11,
+                        color=ft.Colors.GREY_600,
+                    ),
+                ],
+                spacing=8,
+            ),
+        )
+        intake_section = self._section(
+            "试听前沟通",
+            ft.Column(
+                [
+                    grid(
+                        [
+                            experience,
+                            area,
+                            campus,
+                            caregiver,
+                            competition,
+                        ]
+                    ),
+                    ft.Row(
+                        [
+                            ft.Text(
+                                "现在上的课外班（可多选）",
+                                size=12,
+                                color=ft.Colors.GREY_700,
+                                width=170,
+                            ),
+                            ft.Row(
+                                [box for _label, box in class_checks],
+                                spacing=8,
+                                run_spacing=2,
+                                wrap=True,
+                                expand=True,
+                            ),
+                        ],
+                        vertical_alignment=ft.CrossAxisAlignment.START,
+                    ),
+                    ft.Row(
+                        [
+                            ft.Text(
+                                "希望孩子获得什么（可多选）",
+                                size=12,
+                                color=ft.Colors.GREY_700,
+                                width=170,
+                            ),
+                            ft.Row(
+                                [box for _label, box in goal_checks],
+                                spacing=8,
+                                run_spacing=2,
+                                wrap=True,
+                                expand=True,
+                            ),
+                        ],
+                        vertical_alignment=ft.CrossAxisAlignment.START,
+                    ),
+                    grid([main_concern]),
+                ],
+                spacing=10,
+            ),
+        )
+        follow_section = self._section(
+            "试听后建议与下一步",
+            ft.Column(
+                [
+                    grid(
+                        [
+                            intent,
+                            recommended_level,
+                            next_follow_up,
+                            lost_reason,
+                            next_action,
+                        ]
+                    ),
+                    ft.Text(
+                        "推荐级别告诉家长从哪里开始；下次跟进日期会进入今日、逾期和高意向筛选。",
+                        size=11,
+                        color=ft.Colors.GREY_600,
+                    ),
+                ],
+                spacing=8,
+            ),
+        )
+        review_section = self._section(
+            "试听课评（对外）",
+            ft.Column(
+                [
+                    grid([trial_review]),
+                    ft.Text(
+                        "课评平时不在试听列表里展开，只在这里和试听海报中查看、修改。",
+                        size=11,
+                        color=ft.Colors.GREY_600,
+                    ),
+                ],
+                spacing=8,
+            ),
+        )
+        note_section = self._section(
+            "内部备注",
+            ft.Column(
+                [
+                    grid([note]),
+                    ft.Text(
+                        "备注只给内部跟进使用，不会印到试听海报。",
+                        size=11,
+                        color=ft.Colors.GREY_600,
+                    ),
+                ],
+                spacing=8,
+            ),
+        )
+        content = ft.Column(
+            [
+                basic_section,
+                schedule_section,
+                intake_section,
+                follow_section,
+                review_section,
+                note_section,
+                ft.Container(height=8),
+            ],
+            spacing=12,
+            scroll=ft.ScrollMode.AUTO,
+            expand=True,
+        )
+        return ft.Column(
+            [page_head, content],
+            spacing=12,
+            expand=True,
         )

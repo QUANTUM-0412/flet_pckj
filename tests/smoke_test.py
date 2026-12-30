@@ -754,6 +754,19 @@ ok(
     and find_button(page.controls[0], "做海报") is not None,
     "课程清单里的试听和正式课程一样只留摘要和操作，不再铺开内部备注",
 )
+click(page.controls[0], "试听详情")
+ok(
+    app.tab == 2
+    and app.trial_editor_open
+    and app.trial_editor_return_tab == 1
+    and find_text(page.controls[0], "编辑试听记录 · 试听小同学"),
+    "从课程打开试听也进入独立详情页",
+)
+app._close_trial_page()
+ok(
+    app.tab == 1 and not app.trial_editor_open and find_text(page.controls[0], "课程排课"),
+    "从课程进入的试听详情，返回后回到原课程页面",
+)
 app.course_category_filter = "试听"
 app.render()
 ok(
@@ -1992,7 +2005,20 @@ app.tab = 2
 app.trial_filter = ""
 app.render()
 app._open_trial_dialog()
-dlg = top_dialog(page)
+dlg = page.controls[0]
+ok(
+    app.trial_editor_open
+    and find_text(dlg, "新增试听")
+    and find_text(dlg, "基本信息")
+    and find_text(dlg, "试听安排")
+    and find_text(dlg, "试听前沟通")
+    and find_text(dlg, "试听后建议与下一步")
+    and find_text(dlg, "试听课评（对外）")
+    and find_field(dlg, "试听课评／老师寄语") is not None
+    and find_button(dlg, "返回") is not None
+    and find_button(dlg, "保存试听") is not None,
+    "新增试听使用独立页面并按信息分区，不再塞进窄弹窗",
+)
 find_field(dlg, "孩子姓名 *").value = "徐在贤"
 find_dropdown(dlg, "年级").value = "四年级"
 type_school(dlg, "育才小学")  # 手打，试一下试听记录这条也能存
@@ -2035,8 +2061,12 @@ ok(
 )
 trial_time_dd.value = trial_time_dd.options[0].key
 find_field(dlg, "备注（孩子情况、家长想法…）").value = "试过核桃，妈妈是老师"
-click(dlg, "保存")
+click(dlg, "保存试听")
 trials = db.list_trials()
+ok(
+    not app.trial_editor_open and find_text(page.controls[0], "试听跟进"),
+    "保存试听后回到试听列表",
+)
 ok(
     db.list_students(keyword="徐在贤") == [],
     "纯试听记录不会生成正式学员或学生账号",
@@ -2081,6 +2111,20 @@ ok(
     and find_text(page.controls[0], "意向：高")
     and find_text(page.controls[0], "下一步：发体验报告并邀约报名"),
     "试听卡一眼看到科目、孩子需求、意向和下一步",
+)
+app._open_trial_dialog(trials[0])
+edit_trial_page = page.controls[0]
+ok(
+    find_text(edit_trial_page, "编辑试听记录 · 徐在贤")
+    and find_field(edit_trial_page, "孩子姓名 *").value == "徐在贤"
+    and find_dropdown(edit_trial_page, "试听科目 *").value == "GPL"
+    and find_dropdown(edit_trial_page, "试听后意向").value == "高",
+    "编辑试听也在独立页面打开，原资料完整回显",
+)
+app._close_trial_page()
+ok(
+    not app.trial_editor_open and find_text(page.controls[0], "试听跟进"),
+    "从试听页返回会回到试听列表",
 )
 app._set_trial_follow_filter("today")
 ok(
@@ -2177,9 +2221,17 @@ click(trial_poster_dialog, "保存课评")
 ok(
     db.get_trial(trials[0]["id"])["trial_review"]
     == "最终课评：能主动观察问题，勇敢尝试，并把自己的想法清楚表达出来。"
-    and find_text(page.controls[0], "试听课评：最终课评：能主动观察问题"),
-    "课评可以单独保存并立即在试听卡片上回显",
+    and not find_text(page.controls[0], "试听课评：最终课评：能主动观察问题"),
+    "课评可以单独保存，但不会在试听列表卡片上展开",
 )
+app._open_trial_dialog(db.get_trial(trials[0]["id"]))
+review_edit_page = page.controls[0]
+ok(
+    find_field(review_edit_page, "试听课评／老师寄语").value
+    == "最终课评：能主动观察问题，勇敢尝试，并把自己的想法清楚表达出来。",
+    "保存的课评只在编辑试听的独立页面里完整展示和修改",
+)
+app._close_trial_page()
 app.tab = 1
 app.lesson_id = None
 app.schedule_date = trial_date
@@ -4108,9 +4160,9 @@ app._close()
 app.tab = 2
 app.render()
 app._open_trial_dialog()
-dlg = top_dialog(page)
+dlg = page.controls[0]
 ok(find_dropdown(dlg, "跟进老师（算谁的客户）") is not None, "试听有跟进老师")
-app._close()
+app._close_trial_page()
 
 app.tab = 1
 app.show_schedule = True

@@ -92,6 +92,10 @@ class ClassHoursApp(
         self.status_filter = "在读"
         self.trial_filter = ""
         self.trial_follow_filter = ""
+        self.trial_editor_open = False
+        self.trial_editor_id: int | None = None
+        self.trial_editor_prefill: dict | None = None
+        self.trial_editor_return_tab = 2
         self.trial_schedule_day = date.today().isoformat()
         self.trial_schedule_teacher_id = ""
         self.payment_month = ""  # 空着就是本月；否则 YYYY-MM

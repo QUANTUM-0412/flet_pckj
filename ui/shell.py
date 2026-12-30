@@ -190,8 +190,12 @@ class ShellMixin:
             and self.lesson_id is None
             and not self.show_schedule
             and self.quiz_attempt_id is None
+            and not self.trial_editor_open
         ):
             return
+        self.trial_editor_open = False
+        self.trial_editor_id = None
+        self.trial_editor_prefill = None
         self.tab = index
         self.student_id = None
         self.lesson_id = None
