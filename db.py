@@ -110,6 +110,7 @@ TRIAL_LOST_REASONS = [
     "孩子兴趣不足",
     "家长暂缓决定",
     "已报其他机构",
+    "等待其他课程结课",
     "其他",
 ]
 TRIAL_CLOSE_TIME = "19:30"
@@ -474,6 +475,7 @@ CREATE TABLE IF NOT EXISTS trials (
     next_action TEXT    NOT NULL DEFAULT '',
     next_follow_up_on TEXT NOT NULL DEFAULT '',
     lost_reason TEXT    NOT NULL DEFAULT '',
+    lost_reason_note TEXT NOT NULL DEFAULT '',
     student_id  INTEGER REFERENCES students(id) ON DELETE SET NULL,
     owner_teacher_id INTEGER REFERENCES users(id),
     created_at  TEXT    NOT NULL DEFAULT ''
@@ -1231,6 +1233,7 @@ def _migrate(con: sqlite3.Connection) -> None:
         "next_action",
         "next_follow_up_on",
         "lost_reason",
+        "lost_reason_note",
     ):
         _ensure_column(con, "trials", _column, "TEXT NOT NULL DEFAULT ''")
     _ensure_column(con, "trials", "wechat_added", "INTEGER NOT NULL DEFAULT 0")
@@ -8431,6 +8434,11 @@ def _trial_extended_values(
             "未报名原因",
             TRIAL_LOST_REASONS,
         ),
+        "lost_reason_note": text(
+            "lost_reason_note",
+            "未报名原因补充说明",
+            300,
+        ),
     }
 
 
@@ -8628,9 +8636,10 @@ def list_trials(status: str = "", keyword: str = "") -> list[dict]:
             " AND (t.name LIKE ? OR t.nickname LIKE ? OR t.grade LIKE ?"
             " OR t.school LIKE ? OR t.phone LIKE ? OR t.parent_name LIKE ?"
             " OR t.note LIKE ? OR t.trial_subject LIKE ? OR t.main_concern LIKE ?"
-            " OR t.next_action LIKE ? OR t.trial_review LIKE ?)"
+            " OR t.next_action LIKE ? OR t.trial_review LIKE ?"
+            " OR t.lost_reason LIKE ? OR t.lost_reason_note LIKE ?)"
         )
-        args += [like] * 11
+        args += [like] * 13
     sql += """ ORDER BY CASE t.status
                             WHEN '待试听' THEN 0
                             WHEN '已试听' THEN 1

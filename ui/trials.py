@@ -836,6 +836,10 @@ class TrialsMixin:
             )
             if item
         )
+        lost_reason_text = str(t.get("lost_reason") or "").strip()
+        lost_note = str(t.get("lost_reason_note") or "").strip()
+        if lost_reason_text and lost_note:
+            lost_reason_text += f"（{lost_note}）"
         follow_parts = [
             f"意向：{t['intent_level']}" if t.get("intent_level") else "",
             f"推荐：{recommended}" if recommended else "",
@@ -850,8 +854,8 @@ class TrialsMixin:
                 else ""
             ),
             (
-                f"未报名原因：{t['lost_reason']}"
-                if t.get("lost_reason")
+                f"未报名原因：{lost_reason_text}"
+                if lost_reason_text
                 else ""
             ),
         ]
@@ -1564,6 +1568,24 @@ class TrialsMixin:
             value=str(seed.get("lost_reason") or ""),
             width=DIALOG_WIDTH,
         )
+        lost_reason_note = _tf(
+            "未报名原因补充说明",
+            seed.get("lost_reason_note") or "",
+            width=DIALOG_WIDTH,
+            multiline=True,
+            min_lines=2,
+            max_lines=4,
+            max_length=300,
+            visible=bool(seed.get("lost_reason") or seed.get("lost_reason_note")),
+            hint_text="例如：正在学的课程预计 6 月结课；或其他原因的具体情况",
+        )
+
+        def refresh_lost_reason_note(e=None) -> None:
+            lost_reason_note.visible = bool((lost_reason.value or "").strip())
+            if e is not None:
+                lost_reason_note.update()
+
+        lost_reason.on_select = refresh_lost_reason_note
         note = _tf(
             "备注（孩子情况、家长想法…）",
             trial["note"] if editing else "",
@@ -1668,6 +1690,20 @@ class TrialsMixin:
                     next_follow_up.error = "日期写成 2026-09-30 这样"
                     next_follow_up.update()
                     return
+            lost_reason.error = None
+            lost_reason_note.error = None
+            reason_value = (lost_reason.value or "").strip()
+            if reason_value in {"其他", "等待其他课程结课"} and not (
+                lost_reason_note.value or ""
+            ).strip():
+                lost_reason_note.visible = True
+                lost_reason_note.error = (
+                    "请填写正在等待的课程和预计结课时间"
+                    if reason_value == "等待其他课程结课"
+                    else "请填写具体的未报名原因"
+                )
+                lost_reason_note.update()
+                return
             day = (trial_on.value or "").strip()
             if day:
                 try:
@@ -1743,6 +1779,11 @@ class TrialsMixin:
                 "next_action": next_action.value or "",
                 "next_follow_up_on": follow_day,
                 "lost_reason": lost_reason.value or "",
+                "lost_reason_note": (
+                    (lost_reason_note.value or "").strip()
+                    if (lost_reason.value or "").strip()
+                    else ""
+                ),
             }
             try:
                 if editing:
@@ -1978,6 +2019,7 @@ class TrialsMixin:
                             recommended_level,
                             next_follow_up,
                             lost_reason,
+                            lost_reason_note,
                             next_action,
                         ]
                     ),

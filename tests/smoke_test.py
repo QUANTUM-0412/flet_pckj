@@ -2050,6 +2050,14 @@ find_dropdown(dlg, "试听后意向").value = "高"
 find_dropdown(dlg, "推荐课程／级别").value = str(gpl3["id"])
 find_field(dlg, "下次跟进日期").value = date.today().isoformat()
 find_field(dlg, "下一步行动").value = "发体验报告并邀约报名"
+lost_reason_dd = find_dropdown(dlg, "未报名原因")
+lost_reason_dd.value = "等待其他课程结课"
+lost_reason_dd.on_select(Evt(lost_reason_dd))
+ok(
+    find_field(dlg, "未报名原因补充说明").visible,
+    "选择未报名原因后会出现具体情况输入框",
+)
+find_field(dlg, "未报名原因补充说明").value = "目前围棋班预计6月底结课，之后转周末班"
 find_dropdown(dlg, "试听科目 *").value = "GPL"
 trial_date_field = find_field(dlg, "试听日期 *")
 trial_date_field.value = trial_date
@@ -2108,7 +2116,9 @@ ok(
     trials[0]["intent_level"] == "高"
     and trials[0]["recommended_level_id"] == gpl3["id"]
     and trials[0]["next_follow_up_on"] == date.today().isoformat()
-    and trials[0]["next_action"] == "发体验报告并邀约报名",
+    and trials[0]["next_action"] == "发体验报告并邀约报名"
+    and trials[0]["lost_reason"] == "等待其他课程结课"
+    and trials[0]["lost_reason_note"] == "目前围棋班预计6月底结课，之后转周末班",
     "试听后意向、推荐级别、下一步行动和跟进日期完整保存",
 )
 ok(db.trial_counts()["待试听"] == 1, "按状态数得出来")
@@ -2120,7 +2130,8 @@ ok(
     and find_text(page.controls[0], "其他（围棋）")
     and find_text(page.controls[0], "家长期待：动手能力、逻辑思维、能力进阶")
     and find_text(page.controls[0], "意向：高")
-    and find_text(page.controls[0], "下一步：发体验报告并邀约报名"),
+    and find_text(page.controls[0], "下一步：发体验报告并邀约报名")
+    and find_text(page.controls[0], "未报名原因：等待其他课程结课（目前围棋班预计6月底结课"),
     "试听卡一眼看到科目、孩子需求、意向和下一步",
 )
 trial_photo_buffer = io.BytesIO()
