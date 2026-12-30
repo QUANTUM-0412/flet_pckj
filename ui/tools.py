@@ -421,6 +421,7 @@ class ToolsMixin:
         items = [
             ("答题", "答题工具", "答题", ft.Icons.QUIZ_OUTLINED),
             ("3D", "3D 打印积分", "3D 积分", ft.Icons.PRINT_OUTLINED),
+            ("chat", "教室聊天", "聊天", ft.Icons.FORUM_OUTLINED),
             ("网站", "网站工具", "网站", ft.Icons.LANGUAGE),
         ]
         return items if not self.is_student() else items[1:]
@@ -475,6 +476,11 @@ class ToolsMixin:
             else sections[0][0]
         )
         self.tools_section = selected
+        if selected != "chat":
+            self._chat_messages_ref = None
+            self._chat_online_ref = None
+            self._chat_pending_ref = None
+            self._chat_input = None
         weight = _tf(
             "耗材重量（克）",
             hint_text="例如 12.5",
@@ -646,6 +652,9 @@ class ToolsMixin:
         elif selected == "3D":
             active_tool = print_tool
             actions = None
+        elif selected == "chat":
+            active_tool = self._chat_view()
+            actions = None
         else:
             active_tool = self._web_tools_view()
             actions = (
@@ -661,7 +670,7 @@ class ToolsMixin:
             [
                 self._header(
                     "工具栏",
-                    "答题、打印积分和网站链接分别进入各自工作区；网站工具按用途分组。",
+                    "答题、打印积分、教室聊天和网站链接分别进入各自工作区。",
                     [actions] if actions is not None else None,
                 ),
                 self._tools_selector(sections, selected),

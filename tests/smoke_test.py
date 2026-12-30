@@ -11,8 +11,9 @@ import pathlib
 import sqlite3
 import sys
 import tempfile
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -32,6 +33,8 @@ from ui.tools import (  # noqa: E402
     parse_print_hours,
     print_half_hour_units,
 )
+from ui.chat import chat_attachment_kind  # noqa: E402
+from main import download_chat_attachment  # noqa: E402
 
 # 自检里没有真的页面，控件上的 .update() 直接跳过
 ft.BaseControl.update = lambda self: None
@@ -551,6 +554,131 @@ except AssertionError:
 ok(not non_root_saw_add, "普通账号看不到添加网站按钮")
 app.user = root_user
 db.delete_web_tool(web_tools[0]["id"], root_id)
+app._goto(0)
+
+print("2d. 局域网教室聊天")
+ok(chat_attachment_kind("数学题.PNG") == "图片", "常见图片格式会直接显示成截图")
+ok(chat_attachment_kind("课堂练习.pdf") == "文件", "PDF 等文件作为附件显示")
+chat_teacher_id = db.create_user(
+    "chat_demo_teacher", "pw123456", "聊天老师", db.ROLE_TEACHER
+)
+db.touch_chat_device(
+    "chat-demo-phone",
+    chat_teacher_id,
+    "同学手机",
+    now=datetime.now(),
+)
+app._goto(8)
+select_tool(page.controls[0], "chat")
+ok(
+    find_text(page.controls[0], "课堂频道")
+    and find_text(page.controls[0], "在线 2 台")
+    and find_text(page.controls[0], "同学手机"),
+    "教室聊天会显示课堂频道和当前在线设备",
+)
+ok(
+    find_button(page.controls[0], "发问题截图")
+    and find_button(page.controls[0], "发文件")
+    and find_button(page.controls[0], "发送"),
+    "聊天输入区能直接选问题截图、附件和发送",
+)
+app._prepare_chat_picker(images_only=True)
+app._on_files_picked(
+    SimpleNamespace(
+        files=[SimpleNamespace(name="数学题.png", bytes=b"fake-png-image")]
+    )
+)
+ok(
+    len(app._chat_pending_attachments) == 1
+    and app._chat_pending_attachments[0]["kind"] == "图片"
+    and find_text(page.controls[0], "数学题.png"),
+    "选好的问题截图会先挂在输入区，等确认发送",
+)
+app._chat_input.value = "老师，这道题怎么做？"
+click(page.controls[0], "发送")
+chat_messages = db.list_chat_messages()
+ok(
+    len(chat_messages) == 1
+    and chat_messages[0]["body"] == "老师，这道题怎么做？"
+    and chat_messages[0]["attachments"][0]["filename"] == "数学题.png"
+    and chat_messages[0]["attachments"][0]["kind"] == "图片",
+    "文字和问题截图会一起保存成一条课堂消息",
+)
+chat_image = chat_messages[0]["attachments"][0]
+chat_image_path = db.CHAT_DIR / chat_image["stored_name"]
+ok(
+    chat_image_path.exists()
+    and find_text(page.controls[0], "老师，这道题怎么做？")
+    and find_text(page.controls[0], "数学题.png"),
+    "发送后聊天区直接显示问题和截图",
+)
+chat_download = asyncio.run(
+    download_chat_attachment(
+        SimpleNamespace(path_params={"stored_name": chat_image["stored_name"]})
+    )
+)
+ok(
+    chat_download.status_code == 200
+    and "attachment" in chat_download.headers["content-disposition"],
+    "聊天附件能通过下载地址取回",
+)
+missing_chat_download = asyncio.run(
+    download_chat_attachment(
+        SimpleNamespace(path_params={"stored_name": "chat_missing.png"})
+    )
+)
+ok(missing_chat_download.status_code == 404, "撤回或不存在的附件不能下载")
+
+chat_reply_id = db.add_chat_message(
+    chat_teacher_id,
+    "先看已知条件，再画一条辅助线。",
+)
+app._refresh_chat_live()
+ok(
+    find_text(page.controls[0], "先看已知条件，再画一条辅助线。"),
+    "老师的新回复会在下一次刷新时自动出现",
+)
+chat_student_record = db.create_student({"name": "聊天同学"})
+chat_student_id = db.create_user(
+    "chat_demo_student",
+    "pw123456",
+    "聊天同学",
+    db.ROLE_STUDENT,
+    student_id=chat_student_record,
+)
+chat_student_message = db.add_chat_message(chat_student_id, "我的答案是 42")
+chat_student = db.get_user(chat_student_id)
+app.user = chat_student
+app.tab = 3
+app.tools_section = "chat"
+app.render()
+ok(
+    find_text(page.controls[0], "我的答案是 42")
+    and find_button(page.controls[0], "发问题截图"),
+    "学生也能进入课堂频道提问题和发截图",
+)
+try:
+    db.delete_chat_message(chat_reply_id, chat_student_id)
+    student_deleted_other = True
+except PermissionError:
+    student_deleted_other = False
+ok(not student_deleted_other, "学生不能删除别人的消息")
+ok(
+    db.delete_chat_message(chat_student_message, chat_student_id),
+    "学生可以撤回自己刚发的消息",
+)
+app.user = root_user
+app.tab = 0
+app.render()
+ok(
+    db.delete_chat_message(chat_reply_id, root_id)
+    and db.delete_chat_message(chat_messages[0]["id"], root_id)
+    and not chat_image_path.exists(),
+    "管理员能删除频道消息，截图文件也会一并清理",
+)
+db.delete_user(chat_student_id)
+db.delete_student(chat_student_record)
+db.delete_user(chat_teacher_id)
 app._goto(0)
 
 app._goto(1)

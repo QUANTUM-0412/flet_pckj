@@ -31,6 +31,7 @@ from ui.forum import ForumMixin
 from ui.student_portal import StudentPortalMixin
 from ui.badges import BadgesMixin
 from ui.tools import ToolsMixin
+from ui.chat import ChatMixin
 from ui.quiz import QuizMixin
 
 
@@ -56,6 +57,7 @@ class ClassHoursApp(
     StudentPortalMixin,
     BadgesMixin,
     ToolsMixin,
+    ChatMixin,
     QuizMixin,
 ):
     """整个应用的界面，由 ui/ 里各个功能模块拼成。"""
@@ -97,6 +99,7 @@ class ClassHoursApp(
         self._upload_target: tuple[str, int, str] | None = None
         self._files_callback = None
         self.user: dict | None = None
+        self._init_chat_state()
         self._payment_items_map: dict[int, list[dict]] = {}
         self._poster_edit = False
         self._pending_student_credentials: tuple[dict, str | None] | None = None

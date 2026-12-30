@@ -376,6 +376,8 @@ class ShellMixin:
         self._show(sheet)
 
     def _body(self) -> ft.Control:
+        # 只有真正渲染聊天页时才保持在线心跳；离开工具页就停止刷新消息。
+        self._chat_view_active = False
         if self.is_student():
             if self.quiz_attempt_id is not None:
                 return self._quiz_attempt_view()

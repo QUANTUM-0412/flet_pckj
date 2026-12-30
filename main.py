@@ -13,6 +13,10 @@ import time
 import webbrowser
 
 import flet as ft
+import uvicorn
+from fastapi import Request
+from fastapi.responses import FileResponse, Response
+from starlette.routing import Route
 
 import db
 from app_ui import ClassHoursApp
@@ -47,6 +51,41 @@ def main(page: ft.Page) -> None:
     ClassHoursApp(page).render()
 
 
+async def download_chat_attachment(request: Request) -> Response:
+    """把聊天附件以原文件名下载；随机文件名只出现在已登录后的消息里。"""
+    stored_name = str(request.path_params.get("stored_name") or "")
+    attachment = db.get_chat_attachment(stored_name)
+    if attachment is None:
+        return Response("文件不存在或已撤回", status_code=404, media_type="text/plain")
+    path = db.CHAT_DIR / stored_name
+    if not path.is_file():
+        return Response("文件不存在或已撤回", status_code=404, media_type="text/plain")
+    return FileResponse(
+        path,
+        filename=attachment["filename"],
+        media_type="application/octet-stream",
+    )
+
+
+def build_web_app():
+    """给 Flet 网页加上聊天附件的下载路由。"""
+    asgi_app = ft.run(
+        main,
+        view=ft.AppView.WEB_BROWSER,
+        assets_dir=str(db.UPLOAD_DIR),
+        export_asgi_app=True,
+    )
+    asgi_app.router.routes.insert(
+        0,
+        Route(
+            "/chat-download/{stored_name}",
+            download_chat_attachment,
+            methods=["GET"],
+        ),
+    )
+    return asgi_app
+
+
 def open_when_ready() -> None:
     """等服务器起来，用能打开的 127.0.0.1 打开浏览器。
 
@@ -79,10 +118,9 @@ if __name__ == "__main__":
     # 不让 Flet 去开 0.0.0.0（那个地址打不开），浏览器由 open_when_ready 来开
     os.environ["FLET_FORCE_WEB_SERVER"] = "1"
     threading.Thread(target=open_when_ready, daemon=True).start()
-    ft.run(
-        main,
-        view=ft.AppView.WEB_BROWSER,
+    uvicorn.run(
+        build_web_app(),
         host="0.0.0.0",
         port=PORT,
-        assets_dir=str(db.UPLOAD_DIR),  # 上传的照片/附件也放在 data 里，一起备份
+        ws="websockets-sansio",
     )

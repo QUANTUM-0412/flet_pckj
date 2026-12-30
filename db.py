@@ -26,7 +26,12 @@ APP_DIR = Path(__file__).resolve().parent
 DB_PATH = Path(os.environ.get("CLASS_HOURS_DB") or (APP_DIR / "data" / "app.db"))
 # 上传的照片和附件都放在数据库旁边，备份时拷 data 这一个文件夹就够了
 UPLOAD_DIR = Path(os.environ.get("CLASS_HOURS_FILES") or (DB_PATH.parent / "files"))
+CHAT_DIR = UPLOAD_DIR / "chat"
 EXPORT_DIR = UPLOAD_DIR / "exports"
+CHAT_ONLINE_SECONDS = 12
+CHAT_MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
+CHAT_MAX_ATTACHMENTS = 4
+CHAT_MESSAGE_MAX_CHARS = 2000
 WARN_LESSONS = 3  # 剩余课时换算后不足三节课就提醒
 ATTENDANCE_POINTS = 10
 BEHAVIOR_SCORE_MIN = -10
@@ -455,6 +460,34 @@ CREATE TABLE IF NOT EXISTS files (
     uploaded_at TEXT    NOT NULL DEFAULT ''
 );
 
+-- 局域网教室聊天：在线设备、消息和截图／附件
+CREATE TABLE IF NOT EXISTS chat_devices (
+    id            TEXT    PRIMARY KEY,
+    user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name          TEXT    NOT NULL DEFAULT '',
+    last_seen_at  TEXT    NOT NULL DEFAULT '',
+    created_at    TEXT    NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id      INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    sender_name  TEXT    NOT NULL DEFAULT '',
+    sender_role  TEXT    NOT NULL DEFAULT '',
+    body         TEXT    NOT NULL DEFAULT '',
+    created_at   TEXT    NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS chat_attachments (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id   INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+    kind         TEXT    NOT NULL DEFAULT '文件',
+    filename     TEXT    NOT NULL DEFAULT '',
+    stored_name  TEXT    NOT NULL UNIQUE,
+    size         INTEGER NOT NULL DEFAULT 0,
+    created_at   TEXT    NOT NULL DEFAULT ''
+);
+
 -- 学生给老师提交的帮助请求
 CREATE TABLE IF NOT EXISTS help_tickets (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -654,6 +687,9 @@ CREATE INDEX IF NOT EXISTS idx_makeups_status ON makeups(status);
 CREATE INDEX IF NOT EXISTS idx_makeups_student ON makeups(student_id);
 CREATE INDEX IF NOT EXISTS idx_trials_status ON trials(status);
 CREATE INDEX IF NOT EXISTS idx_files_owner ON files(owner_type, owner_id);
+CREATE INDEX IF NOT EXISTS idx_chat_devices_seen ON chat_devices(last_seen_at);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_created ON chat_messages(created_at, id);
+CREATE INDEX IF NOT EXISTS idx_chat_attachments_message ON chat_attachments(message_id);
 CREATE INDEX IF NOT EXISTS idx_schedule_weekday ON schedule_templates(weekday);
 CREATE INDEX IF NOT EXISTS idx_payment_items ON payment_items(payment_id);
 CREATE INDEX IF NOT EXISTS idx_course_skips ON course_skips(skip_date);
@@ -687,6 +723,7 @@ def _connect() -> Iterator[sqlite3.Connection]:
 def init_db() -> None:
     """建表并写入初始的等级／课型（只在第一次运行时写）。"""
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    CHAT_DIR.mkdir(parents=True, exist_ok=True)
     with _connect() as con:
         con.executescript(SCHEMA)
         _migrate(con)
@@ -8571,6 +8608,279 @@ def human_size(size: int) -> str:
     if size < 1024 * 1024:
         return f"{size / 1024:.0f} KB"
     return f"{size / 1024 / 1024:.1f} MB"
+
+
+# ------------------------------------------------------------ 局域网教室聊天
+
+
+def _chat_stamp(moment: datetime | None = None) -> str:
+    return (moment or datetime.now()).replace(microsecond=0).strftime(
+        "%Y-%m-%d %H:%M:%S"
+    )
+
+
+def _chat_file_path(stored_name: str) -> Path:
+    name = str(stored_name or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,100}", name):
+        raise ValueError("附件文件名不正确")
+    return CHAT_DIR / name
+
+
+def _remove_chat_paths(stored_names: list[str]) -> None:
+    for stored_name in stored_names:
+        try:
+            _chat_file_path(stored_name).unlink(missing_ok=True)
+        except (OSError, ValueError):
+            pass
+
+
+def touch_chat_device(
+    device_id: str,
+    user_id: int,
+    name: str = "",
+    *,
+    now: datetime | None = None,
+) -> str:
+    """登记一台打开聊天页的设备，返回最终保存的设备名称。"""
+    clean_id = str(device_id or "").strip()
+    if not clean_id or len(clean_id) > 64:
+        raise ValueError("设备编号不正确")
+    try:
+        actor_id = int(user_id)
+    except (TypeError, ValueError) as err:
+        raise ValueError("请先登录") from err
+    clean_name = str(name or "").strip()
+    if len(clean_name) > 24:
+        raise ValueError("设备名称最多 24 个字")
+    stamp = _chat_stamp(now)
+    with _connect() as con:
+        existing = con.execute(
+            "SELECT user_id, name FROM chat_devices WHERE id = ?",
+            (clean_id,),
+        ).fetchone()
+        if existing is not None and int(existing["user_id"]) != actor_id:
+            raise PermissionError("不能修改其他账号的设备")
+        if existing is None:
+            con.execute(
+                """INSERT INTO chat_devices(
+                       id, user_id, name, last_seen_at, created_at
+                   ) VALUES(?, ?, ?, ?, ?)""",
+                (clean_id, actor_id, clean_name, stamp, stamp),
+            )
+        else:
+            kept_name = clean_name or str(existing["name"] or "")
+            con.execute(
+                """UPDATE chat_devices
+                      SET user_id = ?, name = ?, last_seen_at = ?
+                    WHERE id = ?""",
+                (actor_id, kept_name, stamp, clean_id),
+            )
+            clean_name = kept_name
+    return clean_name
+
+
+def rename_chat_device(
+    device_id: str,
+    user_id: int,
+    name: str,
+    *,
+    now: datetime | None = None,
+) -> None:
+    clean_name = str(name or "").strip()
+    if not clean_name:
+        raise ValueError("请填写设备名称")
+    if len(clean_name) > 24:
+        raise ValueError("设备名称最多 24 个字")
+    with _connect() as con:
+        cur = con.execute(
+            """UPDATE chat_devices
+                  SET name = ?, last_seen_at = ?
+                WHERE id = ? AND user_id = ?""",
+            (clean_name, _chat_stamp(now), str(device_id), int(user_id)),
+        )
+        if cur.rowcount != 1:
+            raise ValueError("这台设备已离线，请重新打开聊天页")
+
+
+def list_chat_devices(
+    exclude_device_id: str = "",
+    *,
+    now: datetime | None = None,
+) -> list[dict]:
+    """最近 12 秒内打开过聊天页的其他设备。"""
+    current = now or datetime.now()
+    cutoff = _chat_stamp(current - timedelta(seconds=CHAT_ONLINE_SECONDS))
+    with _connect() as con:
+        con.execute("DELETE FROM chat_devices WHERE last_seen_at < ?", (cutoff,))
+        rows = con.execute(
+            """SELECT d.*, u.display_name, u.username, u.role
+                 FROM chat_devices d
+                 JOIN users u ON u.id = d.user_id
+                WHERE d.id <> ? AND d.last_seen_at >= ? AND u.active = 1
+                ORDER BY d.last_seen_at DESC, d.name, d.id""",
+            (str(exclude_device_id or ""), cutoff),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def _clean_chat_filename(value: str) -> str:
+    name = str(value or "").replace("\\", "/").rsplit("/", 1)[-1]
+    name = "".join(char for char in name if char >= " ").strip().strip(".")
+    return (name or "未命名文件")[:180]
+
+
+def add_chat_message(
+    user_id: int,
+    body: str,
+    attachments: list[dict] | None = None,
+    *,
+    now: datetime | None = None,
+) -> int:
+    """保存一条消息和它已经写盘的截图／附件。"""
+    text = str(body or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if len(text) > CHAT_MESSAGE_MAX_CHARS:
+        raise ValueError(f"消息最多 {CHAT_MESSAGE_MAX_CHARS} 个字")
+    cleaned_attachments: list[dict] = []
+    for item in attachments or []:
+        stored_name = str(item.get("stored_name") or "").strip()
+        _chat_file_path(stored_name)
+        filename = _clean_chat_filename(str(item.get("filename") or ""))
+        file_size = int(item.get("size") or 0)
+        if file_size <= 0:
+            raise ValueError("不能发送空文件")
+        if file_size > CHAT_MAX_ATTACHMENT_BYTES:
+            limit_mb = CHAT_MAX_ATTACHMENT_BYTES // (1024 * 1024)
+            raise ValueError(f"单个附件不能超过 {limit_mb} MB")
+        kind = "图片" if str(item.get("kind") or "") == "图片" else "文件"
+        cleaned_attachments.append(
+            {
+                "stored_name": stored_name,
+                "filename": filename,
+                "size": file_size,
+                "kind": kind,
+            }
+        )
+    if len(cleaned_attachments) > CHAT_MAX_ATTACHMENTS:
+        raise ValueError(f"一条消息最多带 {CHAT_MAX_ATTACHMENTS} 个附件")
+    if not text and not cleaned_attachments:
+        raise ValueError("请先写点内容，或者选择一张截图")
+    stamp = _chat_stamp(now)
+    with _connect() as con:
+        actor = con.execute(
+            "SELECT * FROM users WHERE id = ? AND active = 1",
+            (int(user_id),),
+        ).fetchone()
+        if actor is None:
+            raise PermissionError("账号不可用，请重新登录")
+        is_student = actor["role"] == ROLE_STUDENT
+        sender_name = (
+            str(actor["forum_nickname"] or actor["display_name"] or actor["username"])
+            if is_student
+            else str(actor["display_name"] or actor["username"])
+        )
+        cur = con.execute(
+            """INSERT INTO chat_messages(
+                   user_id, sender_name, sender_role, body, created_at
+               ) VALUES(?, ?, ?, ?, ?)""",
+            (int(actor["id"]), sender_name, str(actor["role"]), text, stamp),
+        )
+        message_id = int(cur.lastrowid)
+        for item in cleaned_attachments:
+            con.execute(
+                """INSERT INTO chat_attachments(
+                       message_id, kind, filename, stored_name, size, created_at
+                   ) VALUES(?, ?, ?, ?, ?, ?)""",
+                (
+                    message_id,
+                    item["kind"],
+                    item["filename"],
+                    item["stored_name"],
+                    item["size"],
+                    stamp,
+                ),
+            )
+    return message_id
+
+
+def list_chat_messages(limit: int = 200) -> list[dict]:
+    """按时间从早到晚返回最近一批课堂消息，附带附件列表。"""
+    count = max(1, min(500, int(limit or 200)))
+    with _connect() as con:
+        rows = con.execute(
+            """SELECT * FROM (
+                   SELECT * FROM chat_messages
+                    ORDER BY id DESC LIMIT ?
+               ) ORDER BY id""",
+            (count,),
+        ).fetchall()
+        messages = [dict(row) for row in rows]
+        if not messages:
+            return []
+        marks = ",".join("?" for _ in messages)
+        attachments = con.execute(
+            f"""SELECT * FROM chat_attachments
+                 WHERE message_id IN ({marks})
+                 ORDER BY id""",
+            [int(row["id"]) for row in messages],
+        ).fetchall()
+    by_message: dict[int, list[dict]] = {}
+    for row in attachments:
+        by_message.setdefault(int(row["message_id"]), []).append(dict(row))
+    for message in messages:
+        message["attachments"] = by_message.get(int(message["id"]), [])
+    return messages
+
+
+def delete_chat_message(message_id: int, actor_user_id: int) -> bool:
+    """学生可撤回自己的消息；老师和管理员可以清理频道里的任何消息。"""
+    with _connect() as con:
+        actor = con.execute(
+            "SELECT role FROM users WHERE id = ? AND active = 1",
+            (int(actor_user_id),),
+        ).fetchone()
+        message = con.execute(
+            "SELECT user_id FROM chat_messages WHERE id = ?",
+            (int(message_id),),
+        ).fetchone()
+        if actor is None or message is None:
+            return False
+        allowed = actor["role"] in {ROLE_ROOT, ROLE_TEACHER} or (
+            message["user_id"] is not None
+            and int(message["user_id"]) == int(actor_user_id)
+        )
+        if not allowed:
+            raise PermissionError("只能撤回自己发的消息")
+        rows = con.execute(
+            "SELECT stored_name FROM chat_attachments WHERE message_id = ?",
+            (int(message_id),),
+        ).fetchall()
+        con.execute("DELETE FROM chat_messages WHERE id = ?", (int(message_id),))
+    _remove_chat_paths([str(row["stored_name"]) for row in rows])
+    return True
+
+
+def get_chat_attachment(stored_name: str) -> dict | None:
+    try:
+        _chat_file_path(stored_name)
+    except ValueError:
+        return None
+    with _connect() as con:
+        row = con.execute(
+            """SELECT a.*, m.sender_name, m.created_at AS message_created_at
+                 FROM chat_attachments a
+                 JOIN chat_messages m ON m.id = a.message_id
+                WHERE a.stored_name = ?""",
+            (str(stored_name),),
+        ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def chat_attachment_url(attachment: dict) -> str:
+    return f"/chat/{attachment['stored_name']}"
+
+
+def chat_download_url(attachment: dict) -> str:
+    return f"/chat-download/{attachment['stored_name']}"
 
 
 # ---------------------------------------------------------------------- 报表
