@@ -581,10 +581,17 @@ ok(
 )
 ok(
     find_button(page.controls[0], "粘贴截图")
-    and find_button(page.controls[0], "选图片文件")
-    and find_button(page.controls[0], "发文件")
+    and find_button(page.controls[0], "选图片或文件")
     and find_button(page.controls[0], "发送"),
-    "聊天输入区能直接粘贴截图，也保留选图片文件和附件",
+    "聊天输入区只保留粘贴截图和选图片或文件两个入口，不再重复",
+)
+ok(
+    not any(
+        isinstance(control, (ft.Button, ft.TextButton))
+        and control.content in {"选图片文件", "发文件"}
+        for control in walk(page.controls[0])
+    ),
+    "已经移除重复的图片文件和普通文件选择按钮",
 )
 ok(
     app._chat_input.on_paste_files is not None,
@@ -627,7 +634,7 @@ ok(
 app._chat_pending_attachments.clear()
 app._chat_update_pending()
 app.clipboard = original_chat_clipboard
-app._prepare_chat_picker(images_only=True)
+app._prepare_chat_picker(images_only=False)
 app._on_files_picked(
     SimpleNamespace(
         files=[SimpleNamespace(name="数学题.png", bytes=b"fake-png-image")]

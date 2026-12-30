@@ -720,22 +720,8 @@ class ChatMixin:
                             ),
                         ),
                         ft.TextButton(
-                            "选图片文件",
-                            icon=ft.Icons.ADD_PHOTO_ALTERNATE_OUTLINED,
-                            on_click=lambda e: self._prepare_chat_picker(
-                                images_only=True
-                            ),
-                            action=ft.PickFiles(
-                                self.picker,
-                                allow_multiple=True,
-                                with_data=True,
-                                compression_quality=0,
-                                file_type=ft.FilePickerFileType.IMAGE,
-                            ),
-                        ),
-                        ft.TextButton(
-                            "发文件",
-                            icon=ft.Icons.ATTACH_FILE,
+                            "选图片或文件",
+                            icon=ft.Icons.FOLDER_OPEN_OUTLINED,
                             on_click=lambda e: self._prepare_chat_picker(
                                 images_only=False
                             ),
