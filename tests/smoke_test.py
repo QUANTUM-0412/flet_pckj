@@ -2044,6 +2044,7 @@ find_dropdown(dlg, "主要学习安排和接送人").value = "爸爸妈妈"
 find_dropdown(dlg, "参赛态度").value = "可以试试看"
 find_checkbox(dlg, "动手能力").value = True
 find_checkbox(dlg, "逻辑思维").value = True
+find_checkbox(dlg, "能力进阶").value = True
 find_field(dlg, "最希望先解决的问题").value = "做题容易粗心，希望锻炼逻辑和耐心"
 find_dropdown(dlg, "试听后意向").value = "高"
 find_dropdown(dlg, "推荐课程／级别").value = str(gpl3["id"])
@@ -2099,7 +2100,7 @@ ok(
     and trials[0]["campus"] == "总校区"
     and trials[0]["pickup_caregiver"] == "爸爸妈妈"
     and trials[0]["competition_attitude"] == "可以试试看"
-    and trials[0]["learning_goals"] == "动手能力、逻辑思维"
+    and trials[0]["learning_goals"] == "动手能力、逻辑思维、能力进阶"
     and trials[0]["main_concern"] == "做题容易粗心，希望锻炼逻辑和耐心",
     "试听科目和试听前沟通表完整保存",
 )
@@ -2117,7 +2118,7 @@ ok(
     find_text(page.controls[0], "试听 GPL")
     and find_text(page.controls[0], "编程经历：体验过几节课")
     and find_text(page.controls[0], "其他（围棋）")
-    and find_text(page.controls[0], "家长期待：动手能力、逻辑思维")
+    and find_text(page.controls[0], "家长期待：动手能力、逻辑思维、能力进阶")
     and find_text(page.controls[0], "意向：高")
     and find_text(page.controls[0], "下一步：发体验报告并邀约报名"),
     "试听卡一眼看到科目、孩子需求、意向和下一步",

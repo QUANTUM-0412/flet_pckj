@@ -94,7 +94,14 @@ TRIAL_EXPERIENCE_LEVELS = ["没接触过", "体验过几节课", "学过一段�
 TRIAL_OTHER_CLASSES = ["美术", "音乐舞蹈", "体育运动", "学科辅导", "其他"]
 TRIAL_CAREGIVERS = ["爸爸妈妈", "爷爷奶奶/长辈", "其他"]
 TRIAL_COMPETITION_ATTITUDES = ["很支持，愿意参赛", "可以试试看", "暂时不考虑"]
-TRIAL_LEARNING_GOALS = ["动手能力", "逻辑思维", "参加比赛", "科技特长/升学", "兴趣拓展"]
+TRIAL_LEARNING_GOALS = [
+    "动手能力",
+    "逻辑思维",
+    "能力进阶",
+    "参加比赛",
+    "科技特长/升学",
+    "兴趣拓展",
+]
 TRIAL_INTENT_LEVELS = ["高", "中", "低", "暂不考虑"]
 TRIAL_LOST_REASONS = [
     "时间不合适",
