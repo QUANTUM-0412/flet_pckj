@@ -846,6 +846,103 @@ def _draw_work_row(
     return y + height
 
 
+def _fit_single_line(text: str, font, max_width: float) -> str:
+    """窄条里只放一行：太长的署名或联系方式用省略号收住，不挤出卡片。"""
+    value = " ".join(str(text or "").split())
+    if not value:
+        return ""
+    probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    if probe.textlength(value, font=font) <= max_width:
+        return value
+    while value:
+        value = value[:-1]
+        if probe.textlength(value + "…", font=font) <= max_width:
+            return value + "…"
+    return "…"
+
+
+def _draw_signature_ribbon(
+    canvas: Image.Image,
+    theme: Theme,
+    y: int,
+    brand: str,
+    contact: str,
+    logo_image: Image.Image | None,
+) -> int:
+    """无二维码海报底部的机构署名条：用渐变、徽章和品牌字填满页脚。"""
+    width = WIDTH - PADDING * 2
+    height = 128
+    title = " ".join(str(brand or "").split()) or "课堂记录"
+    subtitle = " ".join(str(contact or "").split()) or "记录成长 · 分享进步"
+
+    ribbon = _gradient(
+        width, height, theme.header_top, theme.header_bottom
+    ).convert("RGBA")
+    decoration = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    deco_draw = ImageDraw.Draw(decoration)
+    deco_draw.ellipse(
+        (width - 190, -82, width + 28, 136),
+        fill=(255, 255, 255, 24),
+    )
+    deco_draw.ellipse(
+        (width - 88, 58, width + 58, 204),
+        fill=(255, 255, 255, 18),
+    )
+    deco_draw.ellipse(
+        (width - 142, 94, width - 126, 110),
+        fill=(255, 255, 255, 88),
+    )
+    ribbon.alpha_composite(decoration)
+    mask = Image.new("L", (width, height), 0)
+    ImageDraw.Draw(mask).rounded_rectangle(
+        (0, 0, width - 1, height - 1), radius=28, fill=255
+    )
+    ribbon.putalpha(mask)
+    canvas.alpha_composite(ribbon, (PADDING, y))
+
+    draw = ImageDraw.Draw(canvas)
+    center_y = y + height // 2
+    badge_cx = PADDING + 66
+    badge_r = 36
+    draw.ellipse(
+        (
+            badge_cx - badge_r,
+            center_y - badge_r,
+            badge_cx + badge_r,
+            center_y + badge_r,
+        ),
+        fill=(255, 255, 255, 244),
+    )
+    if logo_image is not None:
+        logo = _fit_on_white(logo_image, 48, 48)
+        canvas.paste(logo, (badge_cx - 24, center_y - 24))
+        draw = ImageDraw.Draw(canvas)
+    else:
+        draw.text(
+            (badge_cx, center_y - 1),
+            title[0],
+            font=_font(True, 34),
+            fill=theme.accent_dark,
+            anchor="mm",
+        )
+
+    text_x = PADDING + 122
+    text_width = width - 158
+    draw.text(
+        (text_x, y + 19),
+        _fit_single_line(title, _font(True, 34), text_width),
+        font=_font(True, 34),
+        fill=(255, 255, 255),
+    )
+    draw.text(
+        (text_x, y + 72),
+        _fit_single_line(subtitle, _font(False, 26), text_width),
+        font=_font(False, 26),
+        fill=(255, 255, 255, 232),
+    )
+    return y + height
+
+
 def _tag_colors(tag: str, theme: Theme) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
     """小标签按内容配色，比一水儿蓝的活泼些。"""
     if tag.startswith("出勤"):
@@ -940,8 +1037,8 @@ def _draw_points_stars(
         cursor += 26 + label_w + gap
 
 
-def build_poster(data: PosterData) -> bytes:
-    """拼出海报图片，返回 JPEG 字节。"""
+def build_poster(data: PosterData, *, include_qr: bool = True) -> bytes:
+    """拼出海报图片，返回 JPEG 字节；include_qr=False 时改画品牌署名条。"""
     margin = PADDING
     inner = WIDTH - margin * 2
     theme = theme_for(data.subject)
@@ -959,7 +1056,11 @@ def build_poster(data: PosterData) -> bytes:
     name_font = _font(True, 76)
     meta_font = _font(False, 34)
     logo_image = _decode_photo(data.logo) if data.logo else None
-    qr_image = _decode_photo(data.qr_code) if data.qr_code else None
+    qr_image = (
+        _decode_photo(data.qr_code)
+        if include_qr and data.qr_code
+        else None
+    )
     brand_row_h = 64 if logo_image is not None else 0
 
     meta_line = " · ".join(
@@ -1133,36 +1234,37 @@ def build_poster(data: PosterData) -> bytes:
             cx += tag_width + 16
         y = cy + 58 + 30
 
-    # —— 页脚：老师／联系方式居中，上方；作品左下，二维码右下
-    footer_bits = [data.contact] if data.contact else []
-    footer_end = y + 6
-    if footer_bits:
-        footer_font = _font(False, 30)
-        footer_lines = _wrap(" · ".join(footer_bits), footer_font, inner)
-        footer_y = y + 6
-        for line in footer_lines:
-            line_w = int(draw.textlength(line, font=footer_font))
-            draw.text(
-                ((WIDTH - line_w) / 2, footer_y),
-                line,
-                font=footer_font,
-                fill=GREY,
-            )
-            footer_y += int(footer_font.size * 1.52)
-        footer_end = footer_y
-    row_y = footer_end + 16
-    row_bottom = row_y
-    if works:
-        row_bottom = _draw_work_row(
-            canvas,
-            draw,
-            works,
-            margin,
-            row_y,
-            176,
-            160,
-        )
+    # —— 页脚
     if qr_image is not None:
+        # 带二维码：联系方式居中在上，作品左下，二维码右下。
+        footer_bits = [data.contact] if data.contact else []
+        footer_end = y + 6
+        if footer_bits:
+            footer_font = _font(False, 30)
+            footer_lines = _wrap(" · ".join(footer_bits), footer_font, inner)
+            footer_y = y + 6
+            for line in footer_lines:
+                line_w = int(draw.textlength(line, font=footer_font))
+                draw.text(
+                    ((WIDTH - line_w) / 2, footer_y),
+                    line,
+                    font=footer_font,
+                    fill=GREY,
+                )
+                footer_y += int(footer_font.size * 1.52)
+            footer_end = footer_y
+        row_y = footer_end + 16
+        row_bottom = row_y
+        if works:
+            row_bottom = _draw_work_row(
+                canvas,
+                draw,
+                works,
+                margin,
+                row_y,
+                176,
+                160,
+            )
         qr_card_w = 140
         qr_card_h = 160
         qr_x = WIDTH - margin - qr_card_w
@@ -1191,8 +1293,37 @@ def build_poster(data: PosterData) -> bytes:
                 font=qr_font,
                 fill=theme.accent_dark,
             )
-        row_bottom = max(row_bottom, row_y + qr_card_h)
-    footer_end = row_bottom
+        footer_end = max(row_bottom, row_y + qr_card_h)
+    else:
+        # 无二维码：作品照片居中，下面用整条渐变色机构署名收住页脚，
+        # 不再把作品全挤在左边、右边空一大块。
+        row_y = y + 6
+        if works:
+            tile_w = 176
+            gap = 12
+            shown_works = works[:3]
+            group_w = len(shown_works) * tile_w + max(0, len(shown_works) - 1) * gap
+            works_x = margin + (inner - group_w) // 2
+            row_bottom = _draw_work_row(
+                canvas,
+                draw,
+                works,
+                works_x,
+                row_y,
+                tile_w,
+                160,
+            )
+            ribbon_y = row_bottom + 24
+        else:
+            ribbon_y = row_y
+        footer_end = _draw_signature_ribbon(
+            canvas,
+            theme,
+            ribbon_y,
+            data.brand,
+            data.contact,
+            logo_image,
+        )
     y = footer_end + 8
 
     used = max(600, min(height_guess, y + margin))

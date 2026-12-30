@@ -681,6 +681,99 @@ db.delete_student(chat_student_record)
 db.delete_user(chat_teacher_id)
 app._goto(0)
 
+print("2e. 试听同步进入课程")
+trial_schedule_teacher = db.create_user(
+    "trial_schedule_demo", "pw123456", "试听排课老师", db.ROLE_TEACHER
+)
+_today = date.today()
+_month_start = _today.replace(day=1)
+_next_month = (
+    _month_start.replace(year=_month_start.year + 1, month=1)
+    if _month_start.month == 12
+    else _month_start.replace(month=_month_start.month + 1)
+)
+_month_days = []
+_cursor = _month_start
+while _cursor < _next_month:
+    _month_days.append(_cursor)
+    _cursor += timedelta(days=1)
+trial_schedule_day = ""
+trial_schedule_slot = ""
+for _candidate in sorted(_month_days, key=lambda d: abs((d - _today).days)):
+    if not db.trial_calendar_day(_candidate.isoformat())["is_open"]:
+        continue
+    _slots = db.trial_slot_candidates(
+        _candidate.isoformat(),
+        trial_schedule_teacher,
+        include_past=True,
+    )
+    if _slots:
+        trial_schedule_day = _candidate.isoformat()
+        trial_schedule_slot = _slots[0]
+        break
+ok(bool(trial_schedule_day and trial_schedule_slot), "找到本月可排试听的日期")
+trial_schedule_id = db.create_trial(
+    {
+        "name": "试听小同学",
+        "grade": "三年级",
+        "trial_on": trial_schedule_day,
+        "trial_start_time": trial_schedule_slot,
+        "trial_teacher_id": trial_schedule_teacher,
+        "owner_teacher_id": trial_schedule_teacher,
+        "status": "待试听",
+        "note": "带一道不会的题来问",
+    }
+)
+app.user = root_user
+app.tab = 1
+app.lesson_id = None
+app.schedule_date = trial_schedule_day
+app.lesson_keyword = ""
+app.course_month = trial_schedule_day[:7]
+app.course_status_filter = "unclosed"
+app.course_teacher_filter = ""
+app.course_category_filter = ""
+app.course_subject_filter = ""
+app.render()
+ok(
+    find_text(page.controls[0], "试听安排（1 个）")
+    and find_text(page.controls[0], "试听｜试听小同学")
+    and find_text(page.controls[0], "试听（不扣课时）")
+    and find_text(
+        page.controls[0],
+        f"{trial_schedule_slot} 试听 · 试听小同学",
+    ),
+    "排好时间的试听会同时出现在周课表、当天课程和月度清单",
+)
+ok(
+    find_text(page.controls[0], "带一道不会的题来问")
+    and find_button(page.controls[0], "试听详情") is not None,
+    "课程里的试听卡带着备注，并可直接打开试听详情",
+)
+app.course_category_filter = "试听"
+app.render()
+ok(
+    find_text(page.controls[0], "课程（0 个）")
+    and find_text(page.controls[0], "试听安排（1 个）")
+    and find_text(page.controls[0], "试听小同学"),
+    "课程类别能直接筛到「试听」",
+)
+app.course_category_filter = ""
+app.lesson_keyword = "试听小同学"
+app.render()
+ok(
+    find_text(page.controls[0], "共 1 节课（含试听 1 个）")
+    and find_text(page.controls[0], "试听小同学"),
+    "课程搜索也能找到试听",
+)
+app.lesson_keyword = ""
+app.schedule_date = _today.isoformat()
+app.course_month = _today.strftime("%Y-%m")
+app.render()
+db.delete_trial(trial_schedule_id)
+db.delete_user(trial_schedule_teacher)
+app._goto(0)
+
 app._goto(1)
 ok(
     find_text(page.controls[0], "课程排课") and find_text(page.controls[0], "这一周的课"),
@@ -1880,9 +1973,16 @@ print("15. 试听跟进")
 trial_teacher = db.create_user(
     "trial_demo", "pw123456", "周老师", db.ROLE_TEACHER
 )
-trial_day = date.today() + timedelta(days=3)
-while trial_day.weekday() >= 5 or trial_day.weekday() == 0:
-    trial_day += timedelta(days=1)
+# 用本月已开放、且整周都在已知日历数据内的日期，避免跨年时节假日库
+# 还没更新造成假失败。
+trial_day = next(
+    day
+    for day in sorted(_month_days, key=lambda d: abs((d - _today).days))
+    if db.trial_calendar_day(day.isoformat())["is_open"]
+    and day.weekday() < 5
+    and (day - timedelta(days=day.weekday())).year == _today.year
+    and (day + timedelta(days=6 - day.weekday())).year == _today.year
+)
 trial_date = trial_day.isoformat()
 app.tab = 2
 app.trial_filter = ""
@@ -2343,6 +2443,28 @@ if _Image is not None:
     _poster = _Image.open(_poster_files[0])
     ok(_poster.width == 1080 and _poster.height > 900, "海报是 1080 宽的长图")
     ok(_poster_files[0].stat().st_size > 30 * 1024, "海报画质够看（不是几十 KB 的糊图）")
+    ok(find_button(_dlg, "无二维码版") is not None, "有二维码时可以切换成无二维码版")
+    click(_dlg, "无二维码版")
+    _noqr_dlg = top_dialog(page)
+    _noqr_img = next(
+        (
+            c
+            for c in walk(_noqr_dlg)
+            if isinstance(c, ft.Image)
+            and str(c.src).startswith("/posters/")
+            and str(c.src).endswith("_noqr.jpg")
+        ),
+        None,
+    )
+    _noqr_files = sorted((db.UPLOAD_DIR / "posters").glob("poster_s*_noqr.jpg"))
+    ok(
+        _noqr_img is not None
+        and len(_noqr_files) == 1
+        and find_text(_noqr_dlg, "无二维码版")
+        and find_button(_noqr_dlg, "换回带二维码版") is not None,
+        "无二维码版单独成图，界面仍保留完整海报和换回入口",
+    )
+    _poster_files.extend(_noqr_files)
 
     _att = db.get_attendance(att_photo)
     _lesson = db.get_lesson(lesson_file)
@@ -2363,6 +2485,13 @@ if _Image is not None:
         _poster_data.logo
         and _poster_data.logo == (db.UPLOAD_DIR / _logo_stored).read_bytes(),
         "海报数据带上机构 Logo",
+    )
+    _qr_version = _poster_mod.build_poster(_poster_data, include_qr=True)
+    _plain_version = _poster_mod.build_poster(_poster_data, include_qr=False)
+    ok(
+        _qr_version != _plain_version
+        and _Image.open(_io.BytesIO(_plain_version)).width == 1080,
+        "同一份海报数据能分别输出带二维码和无二维码两张完整长图",
     )
     _all_poster_photos = db.list_files("attendance", att_photo, "照片") + class_photos
     _chosen_main = _all_poster_photos[1]

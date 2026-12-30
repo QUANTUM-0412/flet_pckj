@@ -1033,15 +1033,16 @@ class FilesMixin:
         lesson: dict,
         photos: list[dict],
         main_photo_id: int | None = None,
+        include_qr: bool = True,
     ) -> Path:
         """做一张这个孩子的课堂海报，存到 data/files/posters 下面。"""
         data = self._poster_data(a, lesson, photos, main_photo_id)
-        blob = poster.build_poster(data)
+        blob = poster.build_poster(data, include_qr=include_qr)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         path = (
             self._poster_dir()
             / f"poster_s{int(a.get('student_id') or 0)}_l{int(lesson.get('id') or 0)}"
-            f"_{lesson['lesson_date']}_{stamp}.jpg"
+            f"_{lesson['lesson_date']}_{stamp}{'' if include_qr else '_noqr'}.jpg"
         )
         path.write_bytes(blob)
         return path
@@ -1052,19 +1053,66 @@ class FilesMixin:
         lesson: dict,
         photos: list[dict],
         main_photo_id: int | None = None,
+        include_qr: bool = True,
     ) -> None:
-        try:
-            path = self._make_poster(a, lesson, photos, main_photo_id)
-        except poster.PosterError as err:
-            self._toast(str(err))
-            return
-        except OSError:
-            self._toast("海报存不下来，检查一下 data 文件夹的权限")
-            return
-        self._show_poster_dialog(path, "课堂海报")
+        def show_variant(want_qr: bool) -> None:
+            try:
+                path = self._make_poster(
+                    a,
+                    lesson,
+                    photos,
+                    main_photo_id,
+                    include_qr=want_qr,
+                )
+            except poster.PosterError as err:
+                self._toast(str(err))
+                return
+            except OSError:
+                self._toast("海报存不下来，检查一下 data 文件夹的权限")
+                return
+            title = "课堂海报"
+            if not want_qr and self._poster_qr_bytes():
+                title += "（无二维码版）"
+            self._show_poster_dialog(
+                path,
+                title,
+                include_qr=want_qr,
+                on_toggle_variant=lambda: show_variant(not want_qr),
+            )
 
-    def _show_poster_dialog(self, path: Path, title: str) -> None:
+        show_variant(include_qr)
+
+    def _show_poster_dialog(
+        self,
+        path: Path,
+        title: str,
+        *,
+        include_qr: bool = True,
+        on_toggle_variant=None,
+    ) -> None:
         width = min(560, (self.page.width or 900) - 80)
+        variant_actions: list[ft.Control] = []
+        if on_toggle_variant is not None and self._poster_qr_bytes():
+            def toggle_variant(e) -> None:
+                self.page.pop_dialog()
+                on_toggle_variant()
+
+            variant_actions.append(
+                ft.TextButton(
+                    "无二维码版" if include_qr else "换回带二维码版",
+                    icon=(
+                        ft.Icons.IMAGE_OUTLINED
+                        if include_qr
+                        else ft.Icons.QR_CODE_2
+                    ),
+                    tooltip=(
+                        "平台不允许宣传图带二维码时用这个版本，版面仍会完整设计"
+                        if include_qr
+                        else "换回右下角带联系二维码的版本"
+                    ),
+                    on_click=toggle_variant,
+                )
+            )
         dlg = ft.AlertDialog(
             modal=True,
             title=ft.Text(title),
@@ -1089,6 +1137,7 @@ class FilesMixin:
                 width=width,
             ),
             actions=[
+                *variant_actions,
                 ft.TextButton(
                     "在新窗口打开",
                     icon=ft.Icons.OPEN_IN_NEW,
@@ -1194,15 +1243,17 @@ class FilesMixin:
         lesson: dict,
         photos: list[dict],
         main_photo_id: int | None = None,
+        include_qr: bool = True,
     ) -> Path:
         data = self._class_poster_data(
             template, lesson, photos, main_photo_id
         )
-        blob = poster.build_poster(data)
+        blob = poster.build_poster(data, include_qr=include_qr)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         path = (
             self._poster_dir()
-            / f"poster_c{int(template['id'])}_{lesson['lesson_date']}_{stamp}.jpg"
+            / f"poster_c{int(template['id'])}_{lesson['lesson_date']}_{stamp}"
+            f"{'' if include_qr else '_noqr'}.jpg"
         )
         path.write_bytes(blob)
         return path
@@ -1213,18 +1264,34 @@ class FilesMixin:
         lesson: dict,
         photos: list[dict],
         main_photo_id: int | None = None,
+        include_qr: bool = True,
     ) -> None:
-        try:
-            path = self._make_class_poster(
-                template, lesson, photos, main_photo_id
+        def show_variant(want_qr: bool) -> None:
+            try:
+                path = self._make_class_poster(
+                    template,
+                    lesson,
+                    photos,
+                    main_photo_id,
+                    include_qr=want_qr,
+                )
+            except poster.PosterError as err:
+                self._toast(str(err))
+                return
+            except OSError:
+                self._toast("海报存不下来，检查一下 data 文件夹的权限")
+                return
+            title = "班级课堂海报"
+            if not want_qr and self._poster_qr_bytes():
+                title += "（无二维码版）"
+            self._show_poster_dialog(
+                path,
+                title,
+                include_qr=want_qr,
+                on_toggle_variant=lambda: show_variant(not want_qr),
             )
-        except poster.PosterError as err:
-            self._toast(str(err))
-            return
-        except OSError:
-            self._toast("海报存不下来，检查一下 data 文件夹的权限")
-            return
-        self._show_poster_dialog(path, "班级课堂海报")
+
+        show_variant(include_qr)
 
     def _class_poster_button(self, lesson: dict) -> ft.Button:
         """课堂内容里的班级海报按钮：照片旁边就能点。"""

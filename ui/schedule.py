@@ -108,6 +108,19 @@ class ScheduleMixin:
                         ),
                     )
                 )
+            # 已排好时间的试听也属于这一天要上的课，单独用紫色卡片标出来。
+            for trial in db.trials_for_day(iso):
+                if not str(trial.get("trial_start_time") or "").strip():
+                    continue
+                entries.append(
+                    (
+                        str(trial["trial_start_time"]),
+                        2,
+                        int(trial["id"]),
+                        0,
+                        self._week_trial_card(trial),
+                    )
+                )
             cards = [
                 entry[4]
                 for entry in sorted(entries, key=lambda item: item[:4])
@@ -191,7 +204,12 @@ class ScheduleMixin:
                         size=11,
                         color={
                             "已完成": ft.Colors.GREEN_700,
+                            "已到访": ft.Colors.GREEN_700,
                             "已签到": ft.Colors.BLUE_600,
+                            "已试听": ft.Colors.BLUE_600,
+                            "已预约": ft.Colors.INDIGO_700,
+                            "爽约": ft.Colors.RED_700,
+                            "已取消": ft.Colors.GREY_500,
                         }.get(status, ft.Colors.ORANGE_700),
                     ),
                 ],
@@ -204,6 +222,19 @@ class ScheduleMixin:
             border=ft.Border.all(1, ft.Colors.GREY_300),
             ink=True,
             on_click=on_click,
+        )
+
+    def _week_trial_card(self, trial: dict) -> ft.Container:
+        """周课表里的试听预约：时间和正式课一起排，但一眼能看出是试听。"""
+        status = str(trial.get("appointment_status") or "未安排")
+        teacher = str(trial.get("trial_teacher_name") or "").strip()
+        return self._week_course_card(
+            str(trial.get("trial_start_time") or ""),
+            f"试听 · {trial.get('name') or '未填姓名'}",
+            f"试听 · {teacher or '老师待定'}",
+            1,
+            status,
+            lambda e, row=trial: self._open_trial_dialog(row),
         )
 
     def _shift_course_month(self, delta: int) -> None:
@@ -228,9 +259,9 @@ class ScheduleMixin:
         return "all" if self.is_admin() else "mine"
 
     def _course_filter_panel(
-        self, courses: list[dict]
-    ) -> tuple[list[dict], ft.Container]:
-        """筛选课程列表；返回筛选结果和面板。"""
+        self, courses: list[dict], trials: list[dict]
+    ) -> tuple[list[dict], list[dict], ft.Container]:
+        """筛选正式课程和试听安排；返回两份结果和筛选面板。"""
         if not re.fullmatch(r"\d{4}-\d{2}", self.course_month or ""):
             self.course_month = date.today().strftime("%Y-%m")
         if self.course_status_filter not in {
@@ -245,6 +276,23 @@ class ScheduleMixin:
             if teacher_id:
                 teacher_names[teacher_id] = (
                     course.get("teacher_name")
+                    or known_teacher_names.get(teacher_id)
+                    or f"老师 {teacher_id}"
+                )
+        month_trials = [
+            trial
+            for trial in trials
+            if str(trial.get("trial_on") or "").startswith(self.course_month)
+        ]
+        for trial in month_trials:
+            teacher_id = int(
+                trial.get("trial_teacher_id")
+                or trial.get("owner_teacher_id")
+                or 0
+            )
+            if teacher_id:
+                teacher_names[teacher_id] = (
+                    trial.get("trial_teacher_name")
                     or known_teacher_names.get(teacher_id)
                     or f"老师 {teacher_id}"
                 )
@@ -285,11 +333,38 @@ class ScheduleMixin:
                 if int(course.get("teacher_id") or 0) == teacher_id
             ]
 
+        def trial_teacher_id(trial: dict) -> int:
+            return int(
+                trial.get("trial_teacher_id")
+                or trial.get("owner_teacher_id")
+                or 0
+            )
+
+        if effective_teacher == "mine":
+            teacher_trials = [
+                trial
+                for trial in month_trials
+                if trial_teacher_id(trial) == current_teacher_id
+            ]
+        elif effective_teacher == "none":
+            teacher_trials = [
+                trial for trial in month_trials if not trial_teacher_id(trial)
+            ]
+        elif effective_teacher == "all":
+            teacher_trials = month_trials
+        else:
+            teacher_trials = [
+                trial
+                for trial in month_trials
+                if trial_teacher_id(trial) == int(effective_teacher)
+            ]
+
         categories = sorted(
             {
                 (course.get("level_type") or "").strip()
                 for course in teacher_rows
             }
+            | {"试听"}
         )
         category_keys = {category or "__none__" for category in categories}
         if (
@@ -347,6 +422,20 @@ class ScheduleMixin:
                 for course in before_status
                 if db.course_status(course) == self.course_status_filter
             ]
+        filtered_trials = (
+            teacher_trials
+            if self.course_status_filter in {"unclosed", "all"}
+            and self.course_category_filter in {"", "试听"}
+            and not self.course_subject_filter
+            else []
+        )
+        filtered_trials.sort(
+            key=lambda row: (
+                str(row.get("trial_on") or ""),
+                str(row.get("trial_start_time") or "99:99"),
+                int(row.get("id") or 0),
+            )
+        )
 
         hidden_ended = (
             len(before_status) - len(filtered)
@@ -356,6 +445,8 @@ class ScheduleMixin:
         summary = f"显示 {len(filtered)} / 共 {len(courses)} 门课程"
         if hidden_ended:
             summary += f"，已隐藏 {hidden_ended} 门已结课"
+        if filtered_trials or teacher_trials:
+            summary += f" · 试听安排 {len(filtered_trials)} 个"
 
         status_dd = _dd(
             "课程状态",
@@ -446,7 +537,7 @@ class ScheduleMixin:
                     ft.Row(
                         [
                             ft.Text(
-                                "课程筛选",
+                                "课程筛选 · 含试听",
                                 size=14,
                                 weight=ft.FontWeight.W_600,
                                 expand=True,
@@ -471,7 +562,7 @@ class ScheduleMixin:
                 spacing=8,
             )
         )
-        return filtered, panel
+        return filtered, filtered_trials, panel
 
     def _set_course_filter(self, field: str, value: str) -> None:
         setattr(self, field, value)
@@ -530,9 +621,10 @@ class ScheduleMixin:
             ft.Text("课程排课", size=20, weight=ft.FontWeight.BOLD),
             ft.Text(
                 (
-                    "一门课程 = 名字 + 老师 + 开班／结课日期 + 每周时间 + 学生名单"
+                    "一门课程 = 名字 + 老师 + 开班／结课日期 + 每周时间 + 学生名单；"
+                    "已排时间的试听也会同步出现在课表里"
                     if wide
-                    else "课程、老师、周期、上课时间和学生名单"
+                    else "课程、试听预约、老师、周期、上课时间和学生名单"
                 ),
                 size=12,
                 color=ft.Colors.GREY_600,
@@ -558,6 +650,18 @@ class ScheduleMixin:
         )
         if keyword:
             cards, count = self._lesson_search_cards()
+            trial_cards = [
+                self._day_trial_row(trial, show_date=True)
+                for trial in db.list_trials(keyword=keyword)
+                if trial.get("trial_on")
+                and str(trial.get("trial_start_time") or "").strip()
+            ]
+            if trial_cards and not count:
+                cards = []
+            total_count = count + len(trial_cards)
+            count_text = f"共 {total_count} 节课"
+            if trial_cards:
+                count_text += f"（含试听 {len(trial_cards)} 个）"
             return ft.Column(
                 [
                     head,
@@ -573,10 +677,11 @@ class ScheduleMixin:
                         spacing=10,
                     ),
                     ft.Text(
-                        f"搜的是「{keyword}」，共 {count} 节课",
+                        f"搜的是「{keyword}」，{count_text}",
                         size=12,
                         color=ft.Colors.GREY_600,
                     ),
+                    *trial_cards,
                     *cards,
                     ft.Container(height=8),
                 ],
@@ -634,6 +739,18 @@ class ScheduleMixin:
                             lesson, names.get(int(lesson["id"]), [])
                         )
                     ),
+                )
+            )
+        for trial in db.trials_for_day(self.schedule_date):
+            if not str(trial.get("trial_start_time") or "").strip():
+                continue
+            row_entries.append(
+                (
+                    str(trial.get("trial_start_time") or ""),
+                    2,
+                    int(trial.get("id") or 0),
+                    0,
+                    self._day_trial_row(trial),
                 )
             )
         rows = [
@@ -697,18 +814,52 @@ class ScheduleMixin:
         )
 
         all_courses = db.list_templates()
-        filtered_courses, filter_panel = self._course_filter_panel(all_courses)
+        all_trials = db.list_trials()
+        filtered_courses, filtered_trials, filter_panel = self._course_filter_panel(
+            all_courses, all_trials
+        )
         template_rows = [self._template_row(t) for t in filtered_courses]
         if not template_rows:
+            if self.course_category_filter == "试听":
+                empty_course_hint = "已经筛到「试听」，对应的试听安排列在下面。"
+            elif not all_courses:
+                empty_course_hint = (
+                    "还没有课程。点右上角「新增课程」，把课程名、老师、"
+                    "开课／结课日期、每周上课时间和学生定好，"
+                    "以后孩子到了点「签到」，课堂结束再点「完成本课」结算。"
+                )
+            else:
+                empty_course_hint = "当前筛选没有课程。可以调整月份、状态、老师或科目。"
             template_rows = [
                 ft.Text(
-                    (
-                        "还没有课程。点右上角「新增课程」，把课程名、老师、"
-                        "开课／结课日期、每周上课时间和学生定好，"
-                        "以后孩子到了点「签到」，课堂结束再点「完成本课」结算。"
-                    )
-                    if not all_courses
-                    else "当前筛选没有课程。可以调整月份、状态、老师或科目。",
+                    empty_course_hint,
+                    size=12,
+                    color=ft.Colors.GREY_600,
+                )
+            ]
+        trial_rows: list[ft.Control] = [
+            self._day_trial_row(trial, show_date=True)
+            for trial in filtered_trials
+        ]
+        if not trial_rows:
+            if self.course_status_filter not in {"unclosed", "all"}:
+                empty_trial_hint = (
+                    "当前课程状态只看正式课程；切回「未结课」或「全部状态」"
+                    "就会显示试听安排。"
+                )
+            elif self.course_subject_filter or (
+                self.course_category_filter
+                and self.course_category_filter != "试听"
+            ):
+                empty_trial_hint = "试听没有正式课程的类别和科目；清空这两项筛选即可看到试听。"
+            else:
+                empty_trial_hint = (
+                    "这个月还没有排好时间的试听。到「试听」里记一条，"
+                    "填好日期、老师和时间后会自动出现在课程里。"
+                )
+            trial_rows = [
+                ft.Text(
+                    empty_trial_hint,
                     size=12,
                     color=ft.Colors.GREY_600,
                 )
@@ -723,6 +874,25 @@ class ScheduleMixin:
                         weight=ft.FontWeight.W_600,
                     ),
                     ft.Column(template_rows, spacing=10),
+                    ft.Divider(height=1, thickness=1, color=ft.Colors.GREY_200),
+                    ft.Row(
+                        [
+                            ft.Text(
+                                f"试听安排（{len(filtered_trials)} 个）",
+                                size=15,
+                                weight=ft.FontWeight.W_600,
+                                expand=True,
+                            ),
+                            _chip("试听", ft.Colors.PURPLE_700),
+                        ],
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                    ft.Text(
+                        "试听是独立预约，不扣课时；周课表和「这天的课」里也会同步显示。",
+                        size=11,
+                        color=ft.Colors.GREY_600,
+                    ),
+                    ft.Column(trial_rows, spacing=10),
                 ]
             )
 
@@ -744,6 +914,108 @@ class ScheduleMixin:
     def _goto_today(self) -> None:
         self.schedule_date = date.today().isoformat()
         self.render()
+
+    def _day_trial_row(
+        self, trial: dict, *, show_date: bool = False
+    ) -> ft.Container:
+        """试听在当天课程和月度课程清单里的卡片，和正式课明显区分。"""
+        appointment = str(trial.get("appointment_status") or "未安排")
+        status_color = {
+            "已到访": ft.Colors.GREEN_700,
+            "已预约": ft.Colors.INDIGO_700,
+            "未安排": ft.Colors.ORANGE_700,
+            "爽约": ft.Colors.RED_700,
+            "已取消": ft.Colors.GREY_500,
+        }.get(appointment, ft.Colors.GREY_600)
+        start_text = str(trial.get("trial_start_time") or "").strip()
+        try:
+            start_minutes = db._time_minutes(start_text)
+            end_text = db._minutes_time(
+                start_minutes + int(trial.get("trial_minutes") or db.TRIAL_MINUTES)
+            )
+            slot_text = f"{start_text}–{end_text}"
+        except ValueError:
+            slot_text = start_text
+        date_text = _date_text(str(trial.get("trial_on") or "")) if show_date else ""
+        heading_bits = [
+            date_text,
+            slot_text,
+            f"试听｜{trial.get('name') or '未填姓名'}",
+        ]
+        details = [
+            "试听（不扣课时）",
+            (
+                f"老师：{trial['trial_teacher_name']}"
+                if trial.get("trial_teacher_name")
+                else "老师待定"
+            ),
+            f"{int(trial.get('trial_minutes') or db.TRIAL_MINUTES)} 分钟",
+        ]
+        if trial.get("grade"):
+            details.insert(1, str(trial["grade"]))
+        note = str(trial.get("note") or "").strip()
+        passive = appointment in {"爽约", "已取消"}
+        return ft.Container(
+            ft.Row(
+                [
+                    ft.Column(
+                        [
+                            ft.Row(
+                                [
+                                    ft.Text(
+                                        " ".join(x for x in heading_bits if x),
+                                        size=14,
+                                        weight=ft.FontWeight.W_600,
+                                        color=(
+                                            ft.Colors.GREY_700
+                                            if passive
+                                            else ft.Colors.PURPLE_800
+                                        ),
+                                    ),
+                                    _chip("试听", ft.Colors.PURPLE_700),
+                                    _chip(appointment, status_color),
+                                ],
+                                spacing=6,
+                                wrap=True,
+                                run_spacing=4,
+                            ),
+                            ft.Text(
+                                " · ".join(details),
+                                size=12,
+                                color=ft.Colors.GREY_700,
+                            ),
+                            *(
+                                [
+                                    ft.Text(
+                                        note,
+                                        size=12,
+                                        color=ft.Colors.GREY_600,
+                                    )
+                                ]
+                                if note
+                                else []
+                            ),
+                        ],
+                        spacing=3,
+                        expand=True,
+                    ),
+                    ft.TextButton(
+                        "试听详情",
+                        icon=ft.Icons.EDIT_CALENDAR,
+                        on_click=lambda e, row=trial: self._open_trial_dialog(row),
+                    ),
+                ],
+                spacing=10,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            padding=10,
+            border_radius=10,
+            bgcolor=ft.Colors.GREY_50 if passive else ft.Colors.PURPLE_50,
+            border=ft.Border.all(
+                1,
+                ft.Colors.GREY_200 if passive else ft.Colors.PURPLE_100,
+            ),
+        )
 
     def _day_lesson_row(
         self, lesson: dict, students: list[dict] | None = None
