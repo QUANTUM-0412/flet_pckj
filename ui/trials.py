@@ -914,7 +914,7 @@ class TrialsMixin:
             ft.TextButton(
                 "做海报",
                 icon=ft.Icons.AUTO_AWESOME,
-                on_click=lambda e, row=t: self._open_trial_poster_dialog(row),
+                on_click=lambda e, row=t: self._open_trial_poster_direct(row),
             )
         )
         buttons.append(
@@ -970,6 +970,53 @@ class TrialsMixin:
             )
         lines.append(ft.Row(buttons, spacing=4, wrap=True, alignment=ft.MainAxisAlignment.END))
         return self._card(ft.Column(lines, spacing=6))
+
+    def _open_trial_poster_for_saved_photos(
+        self,
+        trial: dict,
+        rows: list[dict],
+        main_photo_id: int | None = None,
+    ) -> None:
+        """用已保存的试听课评和课堂照片直接出图，流程和正式课程海报一致。"""
+        current = db.get_trial(int(trial["id"])) or dict(trial)
+        ordered = sorted(
+            rows,
+            key=lambda row: (
+                0
+                if main_photo_id is not None
+                and int(row["id"]) == int(main_photo_id)
+                else 1
+            ),
+        )
+        photo_bytes: list[bytes] = []
+        for row in ordered[:4]:
+            try:
+                photo_bytes.append(
+                    (db.UPLOAD_DIR / row["stored_name"]).read_bytes()
+                )
+            except OSError:
+                continue
+        self._open_trial_poster(
+            current,
+            str(current.get("trial_review") or "").strip(),
+            photo_bytes,
+        )
+
+    def _open_trial_poster_direct(self, trial: dict) -> None:
+        """点击「做海报」直接生成；照片多张时先像正式课一样选照片。"""
+        current = db.get_trial(int(trial["id"])) or dict(trial)
+        photos = db.list_files("trial", int(current["id"]), "照片")
+        if len(photos) > 1:
+            self._choose_poster_photos(
+                photos,
+                lambda chosen, main_id: self._open_trial_poster_for_saved_photos(
+                    current,
+                    chosen,
+                    main_id,
+                ),
+            )
+            return
+        self._open_trial_poster_for_saved_photos(current, photos)
 
     def _open_trial_poster_dialog(self, trial: dict) -> None:
         """试听没有点名和作业，单独选照片、写课堂亮点也能做成长图。"""
@@ -1661,7 +1708,7 @@ class TrialsMixin:
         trial_teacher.on_select = lambda e: refresh_slots(update=True, reset=True)
         refresh_slots(update=False)
 
-        def save(e):
+        def save(e, auto: bool = False):
             if not (name.value or "").strip():
                 name.error = "请填姓名"
                 name.update()
@@ -1792,6 +1839,14 @@ class TrialsMixin:
                         int(trial["id"]),
                         trial_review.value or "",
                     )
+                    if auto:
+                        autosave_status.value = (
+                            "已自动保存 "
+                            + datetime.now().strftime("%H:%M:%S")
+                        )
+                        autosave_status.color = ft.Colors.GREEN_700
+                        autosave_status.update()
+                        return
                     done_message = "试听记录已更新"
                 else:
                     new_trial_id = db.create_trial(data)
@@ -1803,9 +1858,77 @@ class TrialsMixin:
             except ValueError as err:
                 trial_time.error = str(err)
                 trial_time.update()
+                if auto:
+                    autosave_status.value = "有内容未保存，请检查标红项"
+                    autosave_status.color = ft.Colors.RED_700
+                    autosave_status.update()
                 return
             self._close_trial_page()
             self._toast(done_message)
+
+        autosave_status = ft.Text(
+            (
+                "修改离开输入框或切换选项后会自动保存"
+                if editing
+                else "新试听先点右上角「保存试听」，保存后的修改会自动保存"
+            ),
+            size=11,
+            color=ft.Colors.GREEN_700 if editing else ft.Colors.GREY_600,
+        )
+        if editing:
+            for field in (
+                name,
+                nickname,
+                school_field,
+                parent,
+                phone,
+                source,
+                trial_on,
+                other_classes_note,
+                area,
+                campus,
+                main_concern,
+                next_follow_up,
+                next_action,
+                lost_reason_note,
+                trial_review,
+                note,
+            ):
+                field.on_blur = lambda e: save(e, auto=True)
+
+            def also_autosave(control: ft.Control, event_name: str) -> None:
+                previous = getattr(control, event_name, None)
+
+                def chained(e) -> None:
+                    if previous is not None:
+                        previous(e)
+                    save(e, auto=True)
+
+                setattr(control, event_name, chained)
+
+            for dropdown in (
+                grade,
+                gender,
+                status,
+                owner,
+                trial_subject,
+                trial_teacher,
+                trial_time,
+                appointment,
+                experience,
+                caregiver,
+                competition,
+                intent,
+                recommended_level,
+                lost_reason,
+            ):
+                also_autosave(dropdown, "on_select")
+            for checkbox in [
+                wechat_added,
+                *[box for _label, box in class_checks],
+                *[box for _label, box in goal_checks],
+            ]:
+                also_autosave(checkbox, "on_change")
 
         def grid(controls: list[ft.Control]) -> ft.ResponsiveRow:
             return ft.ResponsiveRow(
@@ -1849,6 +1972,7 @@ class TrialsMixin:
                             size=12,
                             color=ft.Colors.GREY_600,
                         ),
+                        autosave_status,
                     ],
                     spacing=2,
                     expand=True,
@@ -1922,7 +2046,7 @@ class TrialsMixin:
                                 "做试听海报",
                                 icon=ft.Icons.AUTO_AWESOME,
                                 on_click=lambda e, row=trial: (
-                                    self._open_trial_poster_dialog(row)
+                                    self._open_trial_poster_direct(row)
                                 ),
                             ),
                         ),

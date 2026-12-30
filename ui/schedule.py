@@ -953,7 +953,7 @@ class ScheduleMixin:
                 "做海报",
                 icon=ft.Icons.AUTO_AWESOME,
                 on_click=lambda e, row=trial: (
-                    self._open_trial_poster_dialog(row)
+                    self._open_trial_poster_direct(row)
                 ),
             ),
         ]

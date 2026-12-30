@@ -2181,6 +2181,17 @@ ok(
     ),
     "试听编辑页能持久保存孩子课堂照片，并显示缩略图和数量",
 )
+first_trial_review = (
+    "第一次体验编程，认真观察、勇敢动手，完成了课堂小挑战。"
+)
+trial_review_field = find_field(edit_trial_page, "试听课评／老师寄语")
+trial_review_field.value = first_trial_review
+trial_review_field.on_blur(Evt(trial_review_field))
+ok(
+    db.get_trial(trials[0]["id"])["trial_review"] == first_trial_review
+    and find_text(edit_trial_page, "已自动保存"),
+    "编辑已有试听时，离开课评输入框就自动保存，不需要再点保存按钮",
+)
 app._close_trial_page()
 ok(
     not app.trial_editor_open and find_text(page.controls[0], "试听跟进"),
@@ -2199,49 +2210,14 @@ ok(find_text(page.controls[0], "试听时间表"), "试听模块里有老师时�
 ok(find_button(page.controls[0], "生成家长时段图") is not None, "能生成家长时段图")
 ok(find_text(page.controls[0], "周一休息"), "试听时间表默认显示周一休息")
 ok(find_button(page.controls[0], "做海报") is not None, "试听记录也有「做海报」入口")
-app._open_trial_poster_dialog(trials[0])
-trial_poster_dialog = top_dialog(page)
-ok(
-    find_field(trial_poster_dialog, "试听课评／老师寄语") is not None
-    and find_text(trial_poster_dialog, "试听科目：GPL")
-    and not any(
-        isinstance(control, ft.Dropdown)
-        and control.label == "体验科目（决定海报配色）"
-        for control in walk(trial_poster_dialog)
-    )
-    and find_text(
-        trial_poster_dialog,
-        "已使用试听课堂照片 1 张：试听课堂.jpg",
-    )
-    and find_button(trial_poster_dialog, "保存课评") is not None
-    and find_button(trial_poster_dialog, "生成试听海报") is not None,
-    "试听海报自动使用已保存的试听科目和试听课堂照片",
-)
-click(trial_poster_dialog, "选择照片")
-app._on_files_picked(
-    SimpleNamespace(
-        files=[
-            SimpleNamespace(
-                name="试听课堂.jpg",
-                bytes=trial_photo_buffer.getvalue(),
-            )
-        ]
-    )
-)
-ok(
-    find_text(trial_poster_dialog, "已选 1 张：试听课堂.jpg"),
-    "试听海报能直接选课堂照片",
-)
-find_field(trial_poster_dialog, "试听课评／老师寄语").value = (
-    "第一次体验编程，认真观察、勇敢动手，完成了课堂小挑战。"
-)
-click(trial_poster_dialog, "生成试听海报")
+app._open_trial_poster_direct(trials[0])
 trial_poster_dialog = top_dialog(page)
 trial_poster_files = sorted(
     (db.UPLOAD_DIR / "posters").glob("poster_t*.jpg")
 )
 ok(
     find_text(trial_poster_dialog, "试听体验海报")
+    and not find_text(trial_poster_dialog, "生成试听海报")
     and any(
         isinstance(control, ft.Image)
         and str(control.src).startswith("/posters/poster_t")
@@ -2249,7 +2225,7 @@ ok(
     )
     and len(trial_poster_files) == 1
     and _TrialImage.open(trial_poster_files[0]).width == 1080,
-    "试听孩子能生成带照片、寄语和科目配色的完整体验海报",
+    "点做试听海报直接使用已保存的课评和课堂照片出图，不再先弹填写窗口",
 )
 ok(
     app._trial_poster_data(trials[0]).subject == "GPL",
@@ -2258,7 +2234,7 @@ ok(
 ok(
     db.get_trial(trials[0]["id"])["trial_review"]
     == "第一次体验编程，认真观察、勇敢动手，完成了课堂小挑战。",
-    "生成试听海报时课评会自动保存到试听记录",
+    "直接生成的海报使用试听编辑页已自动保存的课评",
 )
 ok(
     db.list_students(keyword="徐在贤") == [],
@@ -2267,29 +2243,24 @@ ok(
 app._close()
 for trial_poster_file in trial_poster_files:
     trial_poster_file.unlink()
-app._open_trial_poster_dialog(db.get_trial(trials[0]["id"]))
-trial_poster_dialog = top_dialog(page)
-ok(
-    find_field(trial_poster_dialog, "试听课评／老师寄语").value
-    == "第一次体验编程，认真观察、勇敢动手，完成了课堂小挑战。",
-    "重新打开试听海报，上次保存的课评会原样回显",
-)
-find_field(trial_poster_dialog, "试听课评／老师寄语").value = (
-    "最终课评：能主动观察问题，勇敢尝试，并把自己的想法清楚表达出来。"
-)
-click(trial_poster_dialog, "保存课评")
-ok(
-    db.get_trial(trials[0]["id"])["trial_review"]
-    == "最终课评：能主动观察问题，勇敢尝试，并把自己的想法清楚表达出来。"
-    and not find_text(page.controls[0], "试听课评：最终课评：能主动观察问题"),
-    "课评可以单独保存，但不会在试听列表卡片上展开",
-)
 app._open_trial_dialog(db.get_trial(trials[0]["id"]))
 review_edit_page = page.controls[0]
 ok(
     find_field(review_edit_page, "试听课评／老师寄语").value
-    == "最终课评：能主动观察问题，勇敢尝试，并把自己的想法清楚表达出来。",
+    == "第一次体验编程，认真观察、勇敢动手，完成了课堂小挑战。",
     "保存的课评只在编辑试听的独立页面里完整展示和修改",
+)
+final_trial_review = (
+    "最终课评：能主动观察问题，勇敢尝试，并把自己的想法清楚表达出来。"
+)
+review_edit_field = find_field(review_edit_page, "试听课评／老师寄语")
+review_edit_field.value = final_trial_review
+review_edit_field.on_blur(Evt(review_edit_field))
+ok(
+    db.get_trial(trials[0]["id"])["trial_review"] == final_trial_review
+    and find_text(review_edit_page, "已自动保存")
+    and not find_text(page.controls[0], "试听课评：最终课评：能主动观察问题"),
+    "继续修改课评离开输入框就自动保存，且不会在试听列表里展开",
 )
 app._close_trial_page()
 app.tab = 1
