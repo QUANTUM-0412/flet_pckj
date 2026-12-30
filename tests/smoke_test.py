@@ -580,11 +580,53 @@ ok(
     "教室聊天会显示课堂频道和当前在线设备",
 )
 ok(
-    find_button(page.controls[0], "发问题截图")
+    find_button(page.controls[0], "粘贴截图")
+    and find_button(page.controls[0], "选图片文件")
     and find_button(page.controls[0], "发文件")
     and find_button(page.controls[0], "发送"),
-    "聊天输入区能直接选问题截图、附件和发送",
+    "聊天输入区能直接粘贴截图，也保留选图片文件和附件",
 )
+ok(
+    app._chat_input.on_paste_files is not None,
+    "聊天输入框已经接管 Ctrl+V／⌘V 粘贴图片事件",
+)
+app._chat_input.on_paste_files(
+    SimpleNamespace(
+        files=[
+            SimpleNamespace(
+                name="截图.png",
+                mime_type="image/png",
+                bytes=b"pasted-screenshot",
+            )
+        ]
+    )
+)
+ok(
+    len(app._chat_pending_attachments) == 1
+    and app._chat_pending_attachments[0]["filename"] == "截图.png"
+    and app._chat_pending_attachments[0]["kind"] == "图片",
+    "直接粘贴截图后会加入待发送预览，不用先保存成文件",
+)
+app._chat_pending_attachments.clear()
+app._chat_update_pending()
+
+class FakeChatClipboard:
+    async def get_image(self):
+        return b"clipboard-png-image"
+
+
+original_chat_clipboard = app.clipboard
+app.clipboard = FakeChatClipboard()
+asyncio.run(app._paste_chat_clipboard_image())
+ok(
+    len(app._chat_pending_attachments) == 1
+    and app._chat_pending_attachments[0]["filename"].startswith("粘贴截图_")
+    and app._chat_pending_attachments[0]["kind"] == "图片",
+    "点「粘贴截图」按钮能直接读取剪贴板里的图片",
+)
+app._chat_pending_attachments.clear()
+app._chat_update_pending()
+app.clipboard = original_chat_clipboard
 app._prepare_chat_picker(images_only=True)
 app._on_files_picked(
     SimpleNamespace(
@@ -657,7 +699,7 @@ app.tools_section = "chat"
 app.render()
 ok(
     find_text(page.controls[0], "我的答案是 42")
-    and find_button(page.controls[0], "发问题截图"),
+    and find_button(page.controls[0], "粘贴截图"),
     "学生也能进入课堂频道提问题和发截图",
 )
 try:

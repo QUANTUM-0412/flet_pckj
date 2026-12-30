@@ -7,6 +7,7 @@ import re
 import secrets
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import flet as ft
 
@@ -473,6 +474,43 @@ class ChatMixin:
 
         self._files_callback = picked
 
+    def _on_chat_paste_files(self, e) -> None:
+        """输入框里直接粘贴截图时，图片会作为文件事件送进来。"""
+        files = [
+            item
+            for item in list(getattr(e, "files", None) or [])
+            if str(getattr(item, "mime_type", "") or "").lower().startswith(
+                "image/"
+            )
+            or chat_attachment_kind(
+                str(getattr(item, "name", "") or "")
+            )
+            == "图片"
+        ]
+        if not files:
+            self._toast("粘贴的内容里没有可发送的图片")
+            return
+        self._stage_chat_attachments(files, images_only=True)
+
+    async def _paste_chat_clipboard_image(self) -> None:
+        """「粘贴截图」按钮：直接读取剪贴板图片，不需要先保存文件。"""
+        try:
+            raw = await self.clipboard.get_image()
+        except Exception:
+            raw = None
+        if not raw:
+            self._toast(
+                "剪贴板里没有图片。请先截图或复制图片；"
+                "也可以点输入框后直接按 Ctrl+V／⌘V"
+            )
+            return
+        pasted = SimpleNamespace(
+            name=f"粘贴截图_{datetime.now().strftime('%H%M%S')}.png",
+            mime_type="image/png",
+            bytes=bytes(raw),
+        )
+        self._stage_chat_attachments([pasted], images_only=True)
+
     def _stage_chat_attachments(self, files: list, *, images_only: bool) -> None:
         added = 0
         rejected_big = 0
@@ -656,7 +694,7 @@ class ChatMixin:
         )
         self._chat_input = ft.TextField(
             value="",
-            hint_text="输入问题或回复…",
+            hint_text="输入问题或回复；截图后可直接按 Ctrl+V／⌘V 粘贴",
             multiline=True,
             min_lines=2,
             max_lines=4,
@@ -666,6 +704,7 @@ class ChatMixin:
             fill_color=ft.Colors.GREY_50,
             border_radius=12,
             expand=True,
+            on_paste_files=self._on_chat_paste_files,
         )
         limit_mb = db.CHAT_MAX_ATTACHMENT_BYTES // (1024 * 1024)
         composer = ft.Column(
@@ -674,7 +713,14 @@ class ChatMixin:
                 ft.Row(
                     [
                         ft.Button(
-                            "发问题截图",
+                            "粘贴截图",
+                            icon=ft.Icons.CONTENT_PASTE,
+                            on_click=lambda e: self.page.run_task(
+                                self._paste_chat_clipboard_image
+                            ),
+                        ),
+                        ft.TextButton(
+                            "选图片文件",
                             icon=ft.Icons.ADD_PHOTO_ALTERNATE_OUTLINED,
                             on_click=lambda e: self._prepare_chat_picker(
                                 images_only=True

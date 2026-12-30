@@ -111,8 +111,10 @@ class ClassHoursApp(
 
         self.picker = ft.FilePicker(on_result=self._on_files_picked)
         self.launcher = ft.UrlLauncher()
+        self.clipboard = ft.Clipboard()
         page.services.append(self.picker)
         page.services.append(self.launcher)
+        page.services.append(self.clipboard)
         # 记住登录：把"上次登录的账号"存在浏览器本地，刷新／重启不用再输密码
         self.prefs = ft.SharedPreferences()
         page.services.append(self.prefs)
