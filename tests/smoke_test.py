@@ -1998,6 +1998,23 @@ type_school(dlg, "育才小学")  # 手打，试一下试听记录这条也能�
 find_field(dlg, "家长称呼（妈妈／爸爸）").value = "妈妈"
 find_field(dlg, "联系电话").value = "13900000000"
 find_field(dlg, "来源").value = "朋友介绍"
+find_field(dlg, "孩子小名").value = "贤贤"
+find_checkbox(dlg, "已加微信").value = True
+find_dropdown(dlg, "编程经历").value = "体验过几节课"
+find_checkbox(dlg, "美术").value = True
+find_checkbox(dlg, "学科辅导").value = True
+find_field(dlg, "居住片区／方便区域").value = "城东片区"
+find_field(dlg, "意向校区").value = "总校区"
+find_dropdown(dlg, "主要学习安排和接送人").value = "爸爸妈妈"
+find_dropdown(dlg, "参赛态度").value = "可以试试看"
+find_checkbox(dlg, "动手能力").value = True
+find_checkbox(dlg, "逻辑思维").value = True
+find_field(dlg, "最希望先解决的问题").value = "做题容易粗心，希望锻炼逻辑和耐心"
+find_dropdown(dlg, "试听后意向").value = "高"
+find_dropdown(dlg, "推荐课程／级别").value = str(gpl3["id"])
+find_field(dlg, "下次跟进日期").value = date.today().isoformat()
+find_field(dlg, "下一步行动").value = "发体验报告并邀约报名"
+find_dropdown(dlg, "试听科目 *").value = "GPL"
 trial_date_field = find_field(dlg, "试听日期 *")
 trial_date_field.value = trial_date
 trial_date_field.on_change(Evt(trial_date_field))
@@ -2032,9 +2049,47 @@ ok(
     and trials[0]["appointment_status"] == "已预约",
     "试听固定保存为 1 小时，并记住试听老师",
 )
+ok(
+    trials[0]["trial_subject"] == "GPL"
+    and trials[0]["nickname"] == "贤贤"
+    and trials[0]["wechat_added"] == 1
+    and trials[0]["experience_level"] == "体验过几节课"
+    and trials[0]["other_classes"] == "美术、学科辅导"
+    and trials[0]["area"] == "城东片区"
+    and trials[0]["campus"] == "总校区"
+    and trials[0]["pickup_caregiver"] == "爸爸妈妈"
+    and trials[0]["competition_attitude"] == "可以试试看"
+    and trials[0]["learning_goals"] == "动手能力、逻辑思维"
+    and trials[0]["main_concern"] == "做题容易粗心，希望锻炼逻辑和耐心",
+    "试听科目和试听前沟通表完整保存",
+)
+ok(
+    trials[0]["intent_level"] == "高"
+    and trials[0]["recommended_level_id"] == gpl3["id"]
+    and trials[0]["next_follow_up_on"] == date.today().isoformat()
+    and trials[0]["next_action"] == "发体验报告并邀约报名",
+    "试听后意向、推荐级别、下一步行动和跟进日期完整保存",
+)
 ok(db.trial_counts()["待试听"] == 1, "按状态数得出来")
 ok(find_text(page.controls[0], "徐在贤"), "试听列表上能看到")
 ok(find_text(page.controls[0], "试过核桃，妈妈是老师"), "备注也能看到")
+ok(
+    find_text(page.controls[0], "试听 GPL")
+    and find_text(page.controls[0], "编程经历：体验过几节课")
+    and find_text(page.controls[0], "家长期待：动手能力、逻辑思维")
+    and find_text(page.controls[0], "意向：高")
+    and find_text(page.controls[0], "下一步：发体验报告并邀约报名"),
+    "试听卡一眼看到科目、孩子需求、意向和下一步",
+)
+app._set_trial_follow_filter("today")
+ok(
+    find_text(page.controls[0], "徐在贤")
+    and find_text(page.controls[0], "今日跟进 1"),
+    "试听列表能筛出今天要跟进的客户",
+)
+app._set_trial_follow_filter("high")
+ok(find_text(page.controls[0], "徐在贤"), "试听列表能筛出高意向客户")
+app._set_trial_follow_filter("")
 ok(find_text(page.controls[0], "试听时间表"), "试听模块里有老师时间表")
 ok(find_button(page.controls[0], "生成家长时段图") is not None, "能生成家长时段图")
 ok(find_text(page.controls[0], "周一休息"), "试听时间表默认显示周一休息")
@@ -2043,10 +2098,15 @@ app._open_trial_poster_dialog(trials[0])
 trial_poster_dialog = top_dialog(page)
 ok(
     find_field(trial_poster_dialog, "试听课评／老师寄语") is not None
-    and find_dropdown(trial_poster_dialog, "体验科目（决定海报配色）") is not None
+    and find_text(trial_poster_dialog, "试听科目：GPL")
+    and not any(
+        isinstance(control, ft.Dropdown)
+        and control.label == "体验科目（决定海报配色）"
+        for control in walk(trial_poster_dialog)
+    )
     and find_button(trial_poster_dialog, "保存课评") is not None
     and find_button(trial_poster_dialog, "生成试听海报") is not None,
-    "试听海报可以填写课评、单独保存、选择科目配色",
+    "试听海报自动使用已保存的试听科目，不再每次临时选风格",
 )
 trial_photo_buffer = io.BytesIO()
 _TrialImage.new("RGB", (800, 600), (75, 145, 215)).save(
@@ -2070,7 +2130,6 @@ ok(
 find_field(trial_poster_dialog, "试听课评／老师寄语").value = (
     "第一次体验编程，认真观察、勇敢动手，完成了课堂小挑战。"
 )
-find_dropdown(trial_poster_dialog, "体验科目（决定海报配色）").value = "GPL"
 click(trial_poster_dialog, "生成试听海报")
 trial_poster_dialog = top_dialog(page)
 trial_poster_files = sorted(
@@ -2086,6 +2145,10 @@ ok(
     and len(trial_poster_files) == 1
     and _TrialImage.open(trial_poster_files[0]).width == 1080,
     "试听孩子能生成带照片、寄语和科目配色的完整体验海报",
+)
+ok(
+    app._trial_poster_data(trials[0]).subject == "GPL",
+    "试听海报配色自动跟随试听记录里的 GPL 科目",
 )
 ok(
     db.get_trial(trials[0]["id"])["trial_review"]

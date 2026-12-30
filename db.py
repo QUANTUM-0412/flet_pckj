@@ -89,6 +89,21 @@ TRIAL_STATUS = ["待试听", "已试听", "已报名", "没意向"]
 TRIAL_APPOINTMENT_STATUS = ["未安排", "已预约", "已到访", "爽约", "已取消"]
 TRIAL_MINUTES = 60
 TRIAL_REVIEW_MAX_CHARS = 1000
+TRIAL_EXPERIENCE_LEVELS = ["没接触过", "体验过几节课", "学过一段时间"]
+TRIAL_OTHER_CLASSES = ["美术", "音乐舞蹈", "体育运动", "学科辅导", "其他"]
+TRIAL_CAREGIVERS = ["爸爸妈妈", "爷爷奶奶/长辈", "其他"]
+TRIAL_COMPETITION_ATTITUDES = ["很支持，愿意参赛", "可以试试看", "暂时不考虑"]
+TRIAL_LEARNING_GOALS = ["动手能力", "逻辑思维", "参加比赛", "科技特长/升学", "兴趣拓展"]
+TRIAL_INTENT_LEVELS = ["高", "中", "低", "暂不考虑"]
+TRIAL_LOST_REASONS = [
+    "时间不合适",
+    "距离接送不便",
+    "价格原因",
+    "孩子兴趣不足",
+    "家长暂缓决定",
+    "已报其他机构",
+    "其他",
+]
 TRIAL_CLOSE_TIME = "19:30"
 TRIAL_WORKDAY_START = "16:00"
 TRIAL_HOLIDAY_START = "08:00"
@@ -434,6 +449,22 @@ CREATE TABLE IF NOT EXISTS trials (
     appointment_status TEXT NOT NULL DEFAULT '未安排',
     note        TEXT    NOT NULL DEFAULT '',
     trial_review TEXT   NOT NULL DEFAULT '',
+    trial_subject TEXT  NOT NULL DEFAULT '',
+    nickname    TEXT    NOT NULL DEFAULT '',
+    wechat_added INTEGER NOT NULL DEFAULT 0,
+    experience_level TEXT NOT NULL DEFAULT '',
+    other_classes TEXT  NOT NULL DEFAULT '',
+    area        TEXT    NOT NULL DEFAULT '',
+    campus      TEXT    NOT NULL DEFAULT '',
+    pickup_caregiver TEXT NOT NULL DEFAULT '',
+    competition_attitude TEXT NOT NULL DEFAULT '',
+    learning_goals TEXT NOT NULL DEFAULT '',
+    main_concern TEXT   NOT NULL DEFAULT '',
+    intent_level TEXT   NOT NULL DEFAULT '',
+    recommended_level_id INTEGER REFERENCES levels(id) ON DELETE SET NULL,
+    next_action TEXT    NOT NULL DEFAULT '',
+    next_follow_up_on TEXT NOT NULL DEFAULT '',
+    lost_reason TEXT    NOT NULL DEFAULT '',
     student_id  INTEGER REFERENCES students(id) ON DELETE SET NULL,
     owner_teacher_id INTEGER REFERENCES users(id),
     created_at  TEXT    NOT NULL DEFAULT ''
@@ -1175,6 +1206,34 @@ def _migrate(con: sqlite3.Connection) -> None:
     _ensure_column(con, "trials", "trial_start_time", "TEXT NOT NULL DEFAULT ''")
     _ensure_column(con, "trials", "trial_minutes", "INTEGER NOT NULL DEFAULT 60")
     _ensure_column(con, "trials", "trial_review", "TEXT NOT NULL DEFAULT ''")
+    for _column in (
+        "trial_subject",
+        "nickname",
+        "experience_level",
+        "other_classes",
+        "area",
+        "campus",
+        "pickup_caregiver",
+        "competition_attitude",
+        "learning_goals",
+        "main_concern",
+        "intent_level",
+        "next_action",
+        "next_follow_up_on",
+        "lost_reason",
+    ):
+        _ensure_column(con, "trials", _column, "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(con, "trials", "wechat_added", "INTEGER NOT NULL DEFAULT 0")
+    _ensure_column(
+        con,
+        "trials",
+        "recommended_level_id",
+        "INTEGER REFERENCES levels(id) ON DELETE SET NULL",
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_trials_follow_up "
+        "ON trials(next_follow_up_on)"
+    )
     _ensure_column(
         con,
         "trials",
@@ -8249,6 +8308,115 @@ def trial_slot_candidates(
     return out
 
 
+def _trial_extended_values(
+    data: dict,
+    current: dict | sqlite3.Row | None = None,
+) -> dict:
+    """整理试听前沟通和试听后跟进字段；更新时没传的字段保留原值。"""
+    existing = dict(current) if current is not None else {}
+
+    def raw(key: str, default=""):
+        if key in data:
+            return data.get(key)
+        return existing.get(key, default)
+
+    def text(key: str, label: str, limit: int = 100) -> str:
+        value = str(raw(key, "") or "").strip()
+        if len(value) > limit:
+            raise ValueError(f"{label}最多 {limit} 个字")
+        return value
+
+    def choice(key: str, label: str, allowed: list[str]) -> str:
+        value = str(raw(key, "") or "").strip()
+        if value and value not in allowed:
+            raise ValueError(f"{label}选项不正确")
+        return value
+
+    def multi(key: str, label: str, allowed: list[str]) -> str:
+        value = raw(key, "")
+        if isinstance(value, (list, tuple, set)):
+            selected = [str(item).strip() for item in value if str(item).strip()]
+        else:
+            selected = [
+                item.strip()
+                for item in re.split(r"[、,，;；]+", str(value or ""))
+                if item.strip()
+            ]
+        unknown = [item for item in selected if item not in allowed]
+        if unknown:
+            raise ValueError(f"{label}里有未知选项：{unknown[0]}")
+        return "、".join(item for item in allowed if item in selected)
+
+    recommended_raw = raw("recommended_level_id", None)
+    recommended_level_id: int | None = None
+    if recommended_raw not in (None, ""):
+        try:
+            recommended_level_id = int(recommended_raw)
+        except (TypeError, ValueError) as err:
+            raise ValueError("推荐级别不正确") from err
+        with _connect() as con:
+            exists = con.execute(
+                "SELECT 1 FROM levels WHERE id = ?",
+                (recommended_level_id,),
+            ).fetchone()
+        if exists is None:
+            raise ValueError("找不到推荐级别")
+
+    follow_up = text("next_follow_up_on", "下次跟进日期", 10)
+    if follow_up:
+        try:
+            follow_up = date.fromisoformat(follow_up).isoformat()
+        except ValueError as err:
+            raise ValueError("下次跟进日期写成 2026-09-30 这样") from err
+
+    return {
+        "trial_subject": text("trial_subject", "试听科目", 40),
+        "nickname": text("nickname", "孩子小名", 40),
+        "wechat_added": 1 if bool(raw("wechat_added", 0)) else 0,
+        "experience_level": choice(
+            "experience_level",
+            "编程经历",
+            TRIAL_EXPERIENCE_LEVELS,
+        ),
+        "other_classes": multi(
+            "other_classes",
+            "在读课外班",
+            TRIAL_OTHER_CLASSES,
+        ),
+        "area": text("area", "居住片区", 80),
+        "campus": text("campus", "意向校区", 80),
+        "pickup_caregiver": choice(
+            "pickup_caregiver",
+            "主要安排和接送人",
+            TRIAL_CAREGIVERS,
+        ),
+        "competition_attitude": choice(
+            "competition_attitude",
+            "参赛态度",
+            TRIAL_COMPETITION_ATTITUDES,
+        ),
+        "learning_goals": multi(
+            "learning_goals",
+            "学习期待",
+            TRIAL_LEARNING_GOALS,
+        ),
+        "main_concern": text("main_concern", "最希望先解决的问题", 500),
+        "intent_level": choice(
+            "intent_level",
+            "试听后意向",
+            TRIAL_INTENT_LEVELS,
+        ),
+        "recommended_level_id": recommended_level_id,
+        "next_action": text("next_action", "下一步行动", 300),
+        "next_follow_up_on": follow_up,
+        "lost_reason": choice(
+            "lost_reason",
+            "未报名原因",
+            TRIAL_LOST_REASONS,
+        ),
+    }
+
+
 def create_trial(data: dict) -> int:
     name = (data.get("name") or "").strip()
     if not name:
@@ -8267,31 +8435,50 @@ def create_trial(data: dict) -> int:
         data.get("appointment_status")
         or ("已预约" if trial_start else "未安排")
     )
+    extended = _trial_extended_values(data)
+    values = [
+        name,
+        data.get("gender", ""),
+        data.get("grade", ""),
+        data.get("school", ""),
+        data.get("parent_name", ""),
+        data.get("phone", ""),
+        data.get("source", ""),
+        data.get("status") or "待试听",
+        trial_on,
+        trial_start,
+        TRIAL_MINUTES,
+        int(trial_teacher) if trial_teacher else None,
+        appointment_status,
+        data.get("note", ""),
+        int(owner) if owner else None,
+        *extended.values(),
+        _today(),
+    ]
+    columns = [
+        "name",
+        "gender",
+        "grade",
+        "school",
+        "parent_name",
+        "phone",
+        "source",
+        "status",
+        "trial_on",
+        "trial_start_time",
+        "trial_minutes",
+        "trial_teacher_id",
+        "appointment_status",
+        "note",
+        "owner_teacher_id",
+        *extended.keys(),
+        "created_at",
+    ]
     with _connect() as con:
         cur = con.execute(
-            """INSERT INTO trials
-                   (name, gender, grade, school, parent_name, phone, source, status,
-                    trial_on, trial_start_time, trial_minutes, trial_teacher_id,
-                    appointment_status, note, owner_teacher_id, created_at)
-               VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                name,
-                data.get("gender", ""),
-                data.get("grade", ""),
-                data.get("school", ""),
-                data.get("parent_name", ""),
-                data.get("phone", ""),
-                data.get("source", ""),
-                data.get("status") or "待试听",
-                trial_on,
-                trial_start,
-                TRIAL_MINUTES,
-                int(trial_teacher) if trial_teacher else None,
-                appointment_status,
-                data.get("note", ""),
-                int(owner) if owner else None,
-                _today(),
-            ),
+            f"""INSERT INTO trials({', '.join(columns)})
+                VALUES({', '.join('?' for _ in columns)})""",
+            values,
         )
         return int(cur.lastrowid)
 
@@ -8320,31 +8507,53 @@ def update_trial(trial_id: int, data: dict) -> None:
         or ("已预约" if trial_start else "未安排")
     )
     with _connect() as con:
+        existing = con.execute(
+            "SELECT * FROM trials WHERE id = ?",
+            (int(trial_id),),
+        ).fetchone()
+        if existing is None:
+            raise ValueError("找不到这条试听记录")
+        extended = _trial_extended_values(data, existing)
+        values = [
+            name,
+            data.get("gender", ""),
+            data.get("grade", ""),
+            data.get("school", ""),
+            data.get("parent_name", ""),
+            data.get("phone", ""),
+            data.get("source", ""),
+            data.get("status") or "待试听",
+            trial_on,
+            trial_start,
+            TRIAL_MINUTES,
+            int(trial_teacher) if trial_teacher else None,
+            appointment_status,
+            data.get("note", ""),
+            int(owner) if owner else None,
+            *extended.values(),
+            int(trial_id),
+        ]
+        assignments = [
+            "name = ?",
+            "gender = ?",
+            "grade = ?",
+            "school = ?",
+            "parent_name = ?",
+            "phone = ?",
+            "source = ?",
+            "status = ?",
+            "trial_on = ?",
+            "trial_start_time = ?",
+            "trial_minutes = ?",
+            "trial_teacher_id = ?",
+            "appointment_status = ?",
+            "note = ?",
+            "owner_teacher_id = ?",
+            *(f"{key} = ?" for key in extended),
+        ]
         con.execute(
-            """UPDATE trials
-                  SET name = ?, gender = ?, grade = ?, school = ?, parent_name = ?, phone = ?,
-                      source = ?, status = ?, trial_on = ?, trial_start_time = ?,
-                      trial_minutes = ?, trial_teacher_id = ?, appointment_status = ?,
-                      note = ?, owner_teacher_id = ?
-                WHERE id = ?""",
-            (
-                name,
-                data.get("gender", ""),
-                data.get("grade", ""),
-                data.get("school", ""),
-                data.get("parent_name", ""),
-                data.get("phone", ""),
-                data.get("source", ""),
-                data.get("status") or "待试听",
-                trial_on,
-                trial_start,
-                TRIAL_MINUTES,
-                int(trial_teacher) if trial_teacher else None,
-                appointment_status,
-                data.get("note", ""),
-                int(owner) if owner else None,
-                trial_id,
-            ),
+            f"UPDATE trials SET {', '.join(assignments)} WHERE id = ?",
+            values,
         )
 
 
@@ -8352,10 +8561,14 @@ def get_trial(trial_id: int) -> dict | None:
     with _connect() as con:
         row = con.execute(
             """SELECT t.*, u.display_name AS owner_teacher_name,
-                      tt.display_name AS trial_teacher_name
+                      tt.display_name AS trial_teacher_name,
+                      rl.subject AS recommended_subject,
+                      rl.name AS recommended_level_name,
+                      rl.level_type AS recommended_level_type
                  FROM trials t
                  LEFT JOIN users u ON u.id = t.owner_teacher_id
                  LEFT JOIN users tt ON tt.id = t.trial_teacher_id
+                 LEFT JOIN levels rl ON rl.id = t.recommended_level_id
                 WHERE t.id = ?""",
             (trial_id,),
         ).fetchone()
@@ -8379,10 +8592,14 @@ def save_trial_review(trial_id: int, review: str) -> str:
 
 def list_trials(status: str = "", keyword: str = "") -> list[dict]:
     sql = """SELECT t.*, u.display_name AS owner_teacher_name,
-                    tt.display_name AS trial_teacher_name
+                    tt.display_name AS trial_teacher_name,
+                    rl.subject AS recommended_subject,
+                    rl.name AS recommended_level_name,
+                    rl.level_type AS recommended_level_type
                FROM trials t
                LEFT JOIN users u ON u.id = t.owner_teacher_id
                LEFT JOIN users tt ON tt.id = t.trial_teacher_id
+               LEFT JOIN levels rl ON rl.id = t.recommended_level_id
               WHERE 1 = 1"""
     args: list[Any] = []
     if status:
@@ -8390,9 +8607,13 @@ def list_trials(status: str = "", keyword: str = "") -> list[dict]:
         args.append(status)
     if keyword:
         like = f"%{keyword}%"
-        sql += (" AND (t.name LIKE ? OR t.grade LIKE ? OR t.school LIKE ? OR t.phone LIKE ?"
-                " OR t.parent_name LIKE ? OR t.note LIKE ?)")
-        args += [like, like, like, like, like, like]
+        sql += (
+            " AND (t.name LIKE ? OR t.nickname LIKE ? OR t.grade LIKE ?"
+            " OR t.school LIKE ? OR t.phone LIKE ? OR t.parent_name LIKE ?"
+            " OR t.note LIKE ? OR t.trial_subject LIKE ? OR t.main_concern LIKE ?"
+            " OR t.next_action LIKE ? OR t.trial_review LIKE ?)"
+        )
+        args += [like] * 11
     sql += """ ORDER BY CASE t.status
                             WHEN '待试听' THEN 0
                             WHEN '已试听' THEN 1

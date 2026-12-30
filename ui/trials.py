@@ -29,7 +29,45 @@ class TrialsMixin:
     """试听记录（ClassHoursApp 的一部分）。"""
 
     def _trials_view(self) -> ft.Column:
+        all_trials = db.list_trials()
         trials = db.list_trials(self.trial_filter)
+        today_iso = date.today().isoformat()
+
+        def active(row: dict) -> bool:
+            return row.get("status") not in {"已报名", "没意向"}
+
+        today_count = sum(
+            1
+            for row in all_trials
+            if active(row) and row.get("next_follow_up_on") == today_iso
+        )
+        overdue_count = sum(
+            1
+            for row in all_trials
+            if active(row)
+            and row.get("next_follow_up_on")
+            and str(row["next_follow_up_on"]) < today_iso
+        )
+        if self.trial_follow_filter == "today":
+            trials = [
+                row
+                for row in trials
+                if active(row) and row.get("next_follow_up_on") == today_iso
+            ]
+        elif self.trial_follow_filter == "overdue":
+            trials = [
+                row
+                for row in trials
+                if active(row)
+                and row.get("next_follow_up_on")
+                and str(row["next_follow_up_on"]) < today_iso
+            ]
+        elif self.trial_follow_filter == "high":
+            trials = [
+                row
+                for row in trials
+                if active(row) and row.get("intent_level") == "高"
+            ]
         counts = db.trial_counts()
         cards = [self._trial_card(t) for t in trials]
         if not cards:
@@ -39,7 +77,12 @@ class TrialsMixin:
                         [
                             ft.Icon(ft.Icons.PERSON_SEARCH, size=36, color=ft.Colors.GREY_400),
                             ft.Text(
-                                "还没有试听记录" if not self.trial_filter else "这个状态下还没有人",
+                                (
+                                    "还没有试听记录"
+                                    if not self.trial_filter
+                                    and not self.trial_follow_filter
+                                    else "当前筛选下还没有人"
+                                ),
                                 color=ft.Colors.GREY_600,
                             ),
                             ft.Text(
@@ -58,7 +101,8 @@ class TrialsMixin:
                 self._header(
                     "试听跟进",
                     f"待试听 {counts.get('待试听', 0)} 人 · 已试听 {counts.get('已试听', 0)} 人"
-                    f" · 已报名 {counts.get('已报名', 0)} 人",
+                    f" · 已报名 {counts.get('已报名', 0)} 人"
+                    f" · 今日跟进 {today_count} · 已逾期 {overdue_count}",
                     [
                         ft.Button(
                             "新增试听",
@@ -67,12 +111,40 @@ class TrialsMixin:
                         )
                     ],
                 ),
-                _dd(
-                    "状态",
-                    _opts([("", "全部")] + [(s, s) for s in db.TRIAL_STATUS]),
-                    value=self.trial_filter or "",
-                    width=140,
-                    on_select=lambda e: self._set_trial_filter(e.control.value or ""),
+                ft.Row(
+                    [
+                        _dd(
+                            "状态",
+                            _opts(
+                                [("", "全部")]
+                                + [(s, s) for s in db.TRIAL_STATUS]
+                            ),
+                            value=self.trial_filter or "",
+                            width=140,
+                            on_select=lambda e: self._set_trial_filter(
+                                e.control.value or ""
+                            ),
+                        ),
+                        _dd(
+                            "跟进重点",
+                            _opts(
+                                [
+                                    ("", "全部"),
+                                    ("today", f"今日待跟进（{today_count}）"),
+                                    ("overdue", f"已逾期（{overdue_count}）"),
+                                    ("high", "高意向"),
+                                ]
+                            ),
+                            value=self.trial_follow_filter or "",
+                            width=190,
+                            on_select=lambda e: self._set_trial_follow_filter(
+                                e.control.value or ""
+                            ),
+                        ),
+                    ],
+                    spacing=8,
+                    run_spacing=8,
+                    wrap=True,
                 ),
                 self._trial_schedule_card(),
                 *cards,
@@ -85,6 +157,10 @@ class TrialsMixin:
 
     def _set_trial_filter(self, status: str) -> None:
         self.trial_filter = status
+        self.render()
+
+    def _set_trial_follow_filter(self, value: str) -> None:
+        self.trial_follow_filter = value
         self.render()
 
     def _trial_selected_teacher_id(self) -> int:
@@ -622,10 +698,26 @@ class TrialsMixin:
             "已报名": ft.Colors.GREEN_700,
             "没意向": ft.Colors.GREY_500,
         }
+        nickname = str(t.get("nickname") or "").strip()
+        subject = str(t.get("trial_subject") or "").strip()
+        display_name = t["name"] + (
+            f"（{nickname}）"
+            if nickname and nickname != t["name"]
+            else ""
+        )
         lines = [
             ft.Row(
                 [
-                    ft.Text(t["name"], size=15, weight=ft.FontWeight.W_600, expand=True),
+                    ft.Text(
+                        display_name,
+                        size=15,
+                        weight=ft.FontWeight.W_600,
+                        expand=True,
+                    ),
+                    _chip(
+                        f"试听 {subject}" if subject else "试听科目未填",
+                        ft.Colors.INDIGO_600 if subject else ft.Colors.GREY_500,
+                    ),
                     _chip(t["status"], colors.get(t["status"], ft.Colors.GREY_500)),
                 ],
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -671,6 +763,108 @@ class TrialsMixin:
                     ),
                     size=12,
                     color=ft.Colors.GREY_600,
+                )
+            )
+        profile_bits = [
+            "已加微信" if t.get("wechat_added") else "",
+            (
+                f"编程经历：{t['experience_level']}"
+                if t.get("experience_level")
+                else ""
+            ),
+            (
+                f"在读课外班：{t['other_classes']}"
+                if t.get("other_classes")
+                else ""
+            ),
+            f"片区：{t['area']}" if t.get("area") else "",
+            f"意向校区：{t['campus']}" if t.get("campus") else "",
+            (
+                f"学习接送：{t['pickup_caregiver']}"
+                if t.get("pickup_caregiver")
+                else ""
+            ),
+            (
+                f"参赛态度：{t['competition_attitude']}"
+                if t.get("competition_attitude")
+                else ""
+            ),
+            (
+                f"家长期待：{t['learning_goals']}"
+                if t.get("learning_goals")
+                else ""
+            ),
+        ]
+        profile_text = " · ".join(item for item in profile_bits if item)
+        if profile_text:
+            lines.append(
+                ft.Container(
+                    ft.Text(
+                        "试听前沟通：" + profile_text,
+                        size=12,
+                        color=ft.Colors.GREY_800,
+                    ),
+                    padding=ft.Padding.symmetric(horizontal=10, vertical=7),
+                    border_radius=9,
+                    bgcolor=ft.Colors.GREY_50,
+                )
+            )
+        if (t.get("main_concern") or "").strip():
+            lines.append(
+                ft.Text(
+                    "最希望先解决：" + str(t["main_concern"]),
+                    size=12,
+                    color=ft.Colors.PURPLE_800,
+                    weight=ft.FontWeight.W_500,
+                )
+            )
+        recommended = " · ".join(
+            item
+            for item in (
+                str(t.get("recommended_subject") or "").strip(),
+                str(t.get("recommended_level_name") or "").strip(),
+                str(t.get("recommended_level_type") or "").strip(),
+            )
+            if item
+        )
+        follow_parts = [
+            f"意向：{t['intent_level']}" if t.get("intent_level") else "",
+            f"推荐：{recommended}" if recommended else "",
+            (
+                f"下次跟进：{_date_text(str(t['next_follow_up_on']))}"
+                if t.get("next_follow_up_on")
+                else ""
+            ),
+            (
+                f"下一步：{t['next_action']}"
+                if (t.get("next_action") or "").strip()
+                else ""
+            ),
+            (
+                f"未报名原因：{t['lost_reason']}"
+                if t.get("lost_reason")
+                else ""
+            ),
+        ]
+        follow_text = " · ".join(item for item in follow_parts if item)
+        if follow_text:
+            next_day = str(t.get("next_follow_up_on") or "")
+            overdue = bool(
+                next_day
+                and next_day < date.today().isoformat()
+                and t.get("status") not in {"已报名", "没意向"}
+            )
+            lines.append(
+                ft.Container(
+                    ft.Text(
+                        "试听后建议：" + follow_text,
+                        size=12,
+                        color=ft.Colors.RED_800 if overdue else ft.Colors.BLUE_800,
+                        weight=ft.FontWeight.W_500,
+                    ),
+                    padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+                    border_radius=9,
+                    bgcolor=ft.Colors.RED_50 if overdue else ft.Colors.ORANGE_50,
                 )
             )
         if t["note"]:
@@ -794,20 +988,7 @@ class TrialsMixin:
             max_length=db.TRIAL_REVIEW_MAX_CHARS,
             hint_text="例如：第一次体验图形化编程，能认真观察、勇敢动手尝试。",
         )
-        subjects = sorted(
-            {
-                str(level["subject"] or "").strip()
-                for level in db.list_levels(active_only=True)
-                if str(level["subject"] or "").strip()
-            }
-        )
-        subject = _dd(
-            "体验科目（决定海报配色）",
-            [ft.DropdownOption(key="", text="通用科创风")]
-            + _opts([(name, name) for name in subjects]),
-            value="",
-            width=DIALOG_WIDTH,
-        )
+        trial_subject = str(current.get("trial_subject") or "").strip()
         photo_note = ft.Text(
             "还没选照片。最多 4 张；第一张是主图，其余排成底部作品小图。",
             size=11,
@@ -855,7 +1036,6 @@ class TrialsMixin:
         def generate(e=None) -> None:
             highlight.error = None
             comment = (highlight.value or "").strip()
-            chosen_subject = (subject.value or "").strip()
             photos = list(selected_photos)
             try:
                 saved_review = db.save_trial_review(int(current["id"]), comment)
@@ -869,7 +1049,6 @@ class TrialsMixin:
                 current,
                 saved_review,
                 photos,
-                subject=chosen_subject,
             )
 
         def save_review(e=None) -> None:
@@ -900,6 +1079,11 @@ class TrialsMixin:
             for item in (
                 trial_when or "还没排试听时间",
                 current.get("grade") or "",
+                (
+                    f"试听科目：{trial_subject}"
+                    if trial_subject
+                    else "试听科目未填，将使用通用科创风"
+                ),
                 f"试听老师：{teacher_name}",
             )
             if item
@@ -915,7 +1099,6 @@ class TrialsMixin:
                             color=ft.Colors.GREY_700,
                         ),
                         highlight,
-                        subject,
                         ft.Row(
                             [
                                 ft.Button(
@@ -941,7 +1124,7 @@ class TrialsMixin:
                         photo_note,
                         ft.Text(
                             "课评可以单独保存，生成海报时也会自动保存；"
-                            "这里不会改掉内部的试听跟进备注。",
+                            "海报自动跟随试听科目配色；这里不会改掉内部跟进备注。",
                             size=11,
                             color=ft.Colors.GREY_600,
                         ),
@@ -1006,7 +1189,10 @@ class TrialsMixin:
             student_name="试听体验",
             date_line=date_line,
             class_line=" · ".join(item for item in class_bits if item),
-            subject=(subject or "").strip(),
+            subject=(
+                (subject or "").strip()
+                or str(trial.get("trial_subject") or "").strip()
+            ),
             brand=db.get_meta("poster_brand"),
             logo=self._poster_logo_bytes(),
             contact=db.get_meta("poster_contact"),
@@ -1186,6 +1372,136 @@ class TrialsMixin:
             width=DIALOG_WIDTH,
             visible=editing,
         )
+        subjects = sorted(
+            {
+                str(level["subject"] or "").strip()
+                for level in db.list_levels(active_only=True)
+                if str(level["subject"] or "").strip()
+            }
+        )
+        current_subject = str(seed.get("trial_subject") or "").strip()
+        if current_subject and current_subject not in subjects:
+            subjects.append(current_subject)
+        trial_subject = _dd(
+            "试听科目 *",
+            _opts([("", "请选择")] + [(name, name) for name in subjects]),
+            value=current_subject or None,
+            width=DIALOG_WIDTH,
+            hint_text="决定试听海报的配色和课程背景",
+        )
+        nickname = _tf(
+            "孩子小名",
+            seed.get("nickname") or "",
+            width=DIALOG_WIDTH,
+        )
+        wechat_added = ft.Checkbox(
+            label="已加微信",
+            value=bool(seed.get("wechat_added")),
+        )
+        experience = _dd(
+            "编程经历",
+            _opts([("", "未填写")] + [(v, v) for v in db.TRIAL_EXPERIENCE_LEVELS]),
+            value=str(seed.get("experience_level") or ""),
+            width=DIALOG_WIDTH,
+        )
+        current_classes = {
+            item
+            for item in str(seed.get("other_classes") or "").split("、")
+            if item
+        }
+        class_checks = [
+            (name, ft.Checkbox(label=name, value=name in current_classes))
+            for name in db.TRIAL_OTHER_CLASSES
+        ]
+        area = _tf(
+            "居住片区／方便区域",
+            seed.get("area") or "",
+            width=DIALOG_WIDTH,
+        )
+        campus = _tf(
+            "意向校区",
+            seed.get("campus") or "",
+            width=DIALOG_WIDTH,
+        )
+        caregiver = _dd(
+            "主要学习安排和接送人",
+            _opts([("", "未填写")] + [(v, v) for v in db.TRIAL_CAREGIVERS]),
+            value=str(seed.get("pickup_caregiver") or ""),
+            width=DIALOG_WIDTH,
+        )
+        competition = _dd(
+            "参赛态度",
+            _opts(
+                [("", "未填写")]
+                + [(v, v) for v in db.TRIAL_COMPETITION_ATTITUDES]
+            ),
+            value=str(seed.get("competition_attitude") or ""),
+            width=DIALOG_WIDTH,
+        )
+        current_goals = {
+            item
+            for item in str(seed.get("learning_goals") or "").split("、")
+            if item
+        }
+        goal_checks = [
+            (name, ft.Checkbox(label=name, value=name in current_goals))
+            for name in db.TRIAL_LEARNING_GOALS
+        ]
+        main_concern = _tf(
+            "最希望先解决的问题",
+            seed.get("main_concern") or "",
+            width=DIALOG_WIDTH,
+            multiline=True,
+            min_lines=2,
+            max_lines=4,
+            max_length=500,
+        )
+        intent = _dd(
+            "试听后意向",
+            _opts([("", "未评估")] + [(v, v) for v in db.TRIAL_INTENT_LEVELS]),
+            value=str(seed.get("intent_level") or ""),
+            width=DIALOG_WIDTH,
+        )
+        levels = db.list_levels(active_only=True)
+        recommended_level = _dd(
+            "推荐课程／级别",
+            [ft.DropdownOption(key="", text="暂不推荐")]
+            + _opts(
+                [
+                    (str(level["id"]), db.level_full_name(level))
+                    for level in levels
+                ]
+            ),
+            value=(
+                str(seed.get("recommended_level_id"))
+                if seed.get("recommended_level_id")
+                else ""
+            ),
+            width=DIALOG_WIDTH,
+            hint_text="试听后建议从哪里开始",
+        )
+        next_follow_up = _tf(
+            "下次跟进日期",
+            seed.get("next_follow_up_on") or "",
+            width=DIALOG_WIDTH,
+            hint_text="2026-09-30（可不填）",
+        )
+        next_action = _tf(
+            "下一步行动",
+            seed.get("next_action") or "",
+            width=DIALOG_WIDTH,
+            multiline=True,
+            min_lines=2,
+            max_lines=3,
+            max_length=300,
+            hint_text="发体验报告／邀约下一课／确认报名时间…",
+        )
+        lost_reason = _dd(
+            "未报名原因",
+            _opts([("", "未填写")] + [(v, v) for v in db.TRIAL_LOST_REASONS]),
+            value=str(seed.get("lost_reason") or ""),
+            width=DIALOG_WIDTH,
+        )
         note = _tf(
             "备注（孩子情况、家长想法…）",
             trial["note"] if editing else "",
@@ -1256,6 +1572,19 @@ class TrialsMixin:
                 name.error = "请填姓名"
                 name.update()
                 return
+            trial_subject.error = None
+            if not (trial_subject.value or "").strip():
+                trial_subject.error = "请选择这次试听的科目"
+                trial_subject.update()
+                return
+            follow_day = (next_follow_up.value or "").strip()
+            if follow_day:
+                try:
+                    date.fromisoformat(follow_day)
+                except ValueError:
+                    next_follow_up.error = "日期写成 2026-09-30 这样"
+                    next_follow_up.update()
+                    return
             day = (trial_on.value or "").strip()
             if day:
                 try:
@@ -1302,6 +1631,30 @@ class TrialsMixin:
                 "owner_teacher_id": (
                     int(owner.value) if (owner.value or "").strip() else None
                 ),
+                "trial_subject": (trial_subject.value or "").strip(),
+                "nickname": nickname.value or "",
+                "wechat_added": bool(wechat_added.value),
+                "experience_level": experience.value or "",
+                "other_classes": "、".join(
+                    label for label, box in class_checks if box.value
+                ),
+                "area": area.value or "",
+                "campus": campus.value or "",
+                "pickup_caregiver": caregiver.value or "",
+                "competition_attitude": competition.value or "",
+                "learning_goals": "、".join(
+                    label for label, box in goal_checks if box.value
+                ),
+                "main_concern": main_concern.value or "",
+                "intent_level": intent.value or "",
+                "recommended_level_id": (
+                    int(recommended_level.value)
+                    if (recommended_level.value or "").strip()
+                    else None
+                ),
+                "next_action": next_action.value or "",
+                "next_follow_up_on": follow_day,
+                "lost_reason": lost_reason.value or "",
             }
             try:
                 if editing:
@@ -1314,28 +1667,102 @@ class TrialsMixin:
                 trial_time.error = str(err)
                 trial_time.update()
 
+        def group_tile(
+            title: str,
+            subtitle: str,
+            controls: list[ft.Control],
+        ) -> ft.ExpansionTile:
+            return ft.ExpansionTile(
+                title=ft.Text(title, size=14, weight=ft.FontWeight.W_600),
+                subtitle=ft.Text(
+                    subtitle,
+                    size=11,
+                    color=ft.Colors.GREY_600,
+                ),
+                expanded=False,
+                dense=True,
+                min_tile_height=58,
+                collapsed_bgcolor=ft.Colors.GREY_50,
+                bgcolor=ft.Colors.GREY_50,
+                controls_padding=ft.Padding.only(
+                    left=8,
+                    right=8,
+                    bottom=10,
+                ),
+                controls=[
+                    ft.Column(controls, spacing=8, tight=True),
+                ],
+            )
+
+        intake_tile = group_tile(
+            "试听前沟通（选填，帮助推荐和成交）",
+            "编程经历 · 课外班 · 接送人 · 家长期待 · 最想解决的问题",
+            [
+                experience,
+                ft.Text("现在上的课外班（可多选）", size=12, color=ft.Colors.GREY_700),
+                ft.Row(
+                    [box for _label, box in class_checks],
+                    spacing=8,
+                    run_spacing=2,
+                    wrap=True,
+                ),
+                area,
+                campus,
+                caregiver,
+                competition,
+                ft.Text("希望孩子获得什么（可多选）", size=12, color=ft.Colors.GREY_700),
+                ft.Row(
+                    [box for _label, box in goal_checks],
+                    spacing=8,
+                    run_spacing=2,
+                    wrap=True,
+                ),
+                main_concern,
+            ],
+        )
+        follow_tile = group_tile(
+            "试听后建议与下一步跟进",
+            "意向等级 · 推荐级别 · 下一步行动 · 跟进日期 · 未报名原因",
+            [
+                intent,
+                recommended_level,
+                next_follow_up,
+                next_action,
+                lost_reason,
+                ft.Text(
+                    "推荐级别用于告诉家长从哪里开始；下次跟进日期会进入列表提醒。",
+                    size=11,
+                    color=ft.Colors.GREY_600,
+                ),
+            ],
+        )
+
         body = self._form_column(
             [
                 name,
+                nickname,
                 grade,
                 school_box,
                 gender,
                 parent,
                 phone,
+                wechat_added,
                 source,
                 status,
                 owner,
+                trial_subject,
                 trial_on,
                 trial_teacher,
                 trial_time,
                 appointment,
                 ft.Text(
                     "试听统一 1 小时，从 19:30 往前每小时一档；"
-                    "工作日从 16:30 开始。"
-                    "周末和假期按试听日历判断。",
+                    "工作日从 16:30 开始。周末和假期按试听日历判断。",
                     size=11,
                     color=ft.Colors.GREY_600,
                 ),
+                intake_tile,
+                follow_tile,
                 note,
             ],
             scroll=True,

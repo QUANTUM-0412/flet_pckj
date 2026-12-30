@@ -228,10 +228,11 @@ class ScheduleMixin:
         """周课表里的试听预约：时间和正式课一起排，但一眼能看出是试听。"""
         status = str(trial.get("appointment_status") or "未安排")
         teacher = str(trial.get("trial_teacher_name") or "").strip()
+        subject = str(trial.get("trial_subject") or "").strip()
         return self._week_course_card(
             str(trial.get("trial_start_time") or ""),
             f"试听 · {trial.get('name') or '未填姓名'}",
-            f"试听 · {teacher or '老师待定'}",
+            f"{subject or '试听'} · {teacher or '老师待定'}",
             1,
             status,
             lambda e, row=trial: self._open_trial_dialog(row),
@@ -942,8 +943,9 @@ class ScheduleMixin:
             slot_text,
             f"试听｜{trial.get('name') or '未填姓名'}",
         ]
+        subject = str(trial.get("trial_subject") or "").strip()
         details = [
-            "试听（不扣课时）",
+            f"{subject} 试听（不扣课时）" if subject else "试听（不扣课时）",
             (
                 f"老师：{trial['trial_teacher_name']}"
                 if trial.get("trial_teacher_name")
@@ -954,6 +956,20 @@ class ScheduleMixin:
         if trial.get("grade"):
             details.insert(1, str(trial["grade"]))
         note = str(trial.get("note") or "").strip()
+        follow_bits = [
+            f"意向：{trial['intent_level']}" if trial.get("intent_level") else "",
+            (
+                f"下次跟进：{_date_text(str(trial['next_follow_up_on']))}"
+                if trial.get("next_follow_up_on")
+                else ""
+            ),
+            (
+                f"下一步：{trial['next_action']}"
+                if str(trial.get("next_action") or "").strip()
+                else ""
+            ),
+        ]
+        follow_text = " · ".join(item for item in follow_bits if item)
         passive = appointment in {"爽约", "已取消"}
         return ft.Container(
             ft.Row(
@@ -993,6 +1009,18 @@ class ScheduleMixin:
                                     )
                                 ]
                                 if note
+                                else []
+                            ),
+                            *(
+                                [
+                                    ft.Text(
+                                        follow_text,
+                                        size=12,
+                                        color=ft.Colors.ORANGE_800,
+                                        weight=ft.FontWeight.W_500,
+                                    )
+                                ]
+                                if follow_text
                                 else []
                             ),
                             *(
