@@ -675,6 +675,20 @@ class TrialsMixin:
             )
         if t["note"]:
             lines.append(ft.Text(t["note"], size=12, color=ft.Colors.GREY_700))
+        if (t.get("trial_review") or "").strip():
+            lines.append(
+                ft.Container(
+                    ft.Text(
+                        "试听课评：" + str(t["trial_review"]),
+                        size=13,
+                        color=ft.Colors.BLUE_900,
+                        weight=ft.FontWeight.W_500,
+                    ),
+                    padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+                    border_radius=9,
+                    bgcolor=ft.Colors.BLUE_50,
+                )
+            )
 
         buttons = []
         if t["student_id"]:
@@ -771,12 +785,13 @@ class TrialsMixin:
         selected_photos: list[bytes] = []
         selected_names: list[str] = []
         highlight = _tf(
-            "试听课堂亮点／老师寄语",
+            "试听课评／老师寄语",
+            current.get("trial_review") or "",
             width=DIALOG_WIDTH,
             multiline=True,
             min_lines=3,
             max_lines=6,
-            max_length=300,
+            max_length=db.TRIAL_REVIEW_MAX_CHARS,
             hint_text="例如：第一次体验图形化编程，能认真观察、勇敢动手尝试。",
         )
         subjects = sorted(
@@ -838,16 +853,37 @@ class TrialsMixin:
             photo_note.update()
 
         def generate(e=None) -> None:
+            highlight.error = None
             comment = (highlight.value or "").strip()
             chosen_subject = (subject.value or "").strip()
             photos = list(selected_photos)
+            try:
+                saved_review = db.save_trial_review(int(current["id"]), comment)
+            except ValueError as err:
+                highlight.error = str(err)
+                highlight.update()
+                return
+            current["trial_review"] = saved_review
             self.page.pop_dialog()
             self._open_trial_poster(
                 current,
-                comment,
+                saved_review,
                 photos,
                 subject=chosen_subject,
             )
+
+        def save_review(e=None) -> None:
+            highlight.error = None
+            try:
+                db.save_trial_review(
+                    int(current["id"]),
+                    highlight.value or "",
+                )
+            except ValueError as err:
+                highlight.error = str(err)
+                highlight.update()
+                return
+            self._finish("试听课评已保存")
 
         trial_when = ""
         if current.get("trial_on"):
@@ -904,7 +940,8 @@ class TrialsMixin:
                         ),
                         photo_note,
                         ft.Text(
-                            "寄语留空也可以生成；内容只放进海报，不会改掉试听跟进备注。",
+                            "课评可以单独保存，生成海报时也会自动保存；"
+                            "这里不会改掉内部的试听跟进备注。",
                             size=11,
                             color=ft.Colors.GREY_600,
                         ),
@@ -912,6 +949,11 @@ class TrialsMixin:
                 ),
                 [
                     ft.TextButton("取消", on_click=self._close),
+                    ft.TextButton(
+                        "保存课评",
+                        icon=ft.Icons.SAVE_OUTLINED,
+                        on_click=save_review,
+                    ),
                     ft.Button(
                         "生成试听海报",
                         icon=ft.Icons.AUTO_AWESOME,
@@ -938,9 +980,13 @@ class TrialsMixin:
             )
             if item
         )
-        highlight = (comment or "").strip() or (
-            "第一次来到试听课堂，认真观察、勇敢尝试，"
-            "留下了属于自己的课堂足迹。"
+        highlight = (
+            (comment or "").strip()
+            or str(trial.get("trial_review") or "").strip()
+            or (
+                "第一次来到试听课堂，认真观察、勇敢尝试，"
+                "留下了属于自己的课堂足迹。"
+            )
         )
         class_bits = [
             "试听体验",

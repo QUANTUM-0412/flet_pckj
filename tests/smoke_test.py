@@ -2042,10 +2042,11 @@ ok(find_button(page.controls[0], "做海报") is not None, "试听记录也有�
 app._open_trial_poster_dialog(trials[0])
 trial_poster_dialog = top_dialog(page)
 ok(
-    find_field(trial_poster_dialog, "试听课堂亮点／老师寄语") is not None
+    find_field(trial_poster_dialog, "试听课评／老师寄语") is not None
     and find_dropdown(trial_poster_dialog, "体验科目（决定海报配色）") is not None
+    and find_button(trial_poster_dialog, "保存课评") is not None
     and find_button(trial_poster_dialog, "生成试听海报") is not None,
-    "试听海报可以填写寄语、选择科目配色",
+    "试听海报可以填写课评、单独保存、选择科目配色",
 )
 trial_photo_buffer = io.BytesIO()
 _TrialImage.new("RGB", (800, 600), (75, 145, 215)).save(
@@ -2066,7 +2067,7 @@ ok(
     find_text(trial_poster_dialog, "已选 1 张：试听课堂.jpg"),
     "试听海报能直接选课堂照片",
 )
-find_field(trial_poster_dialog, "试听课堂亮点／老师寄语").value = (
+find_field(trial_poster_dialog, "试听课评／老师寄语").value = (
     "第一次体验编程，认真观察、勇敢动手，完成了课堂小挑战。"
 )
 find_dropdown(trial_poster_dialog, "体验科目（决定海报配色）").value = "GPL"
@@ -2087,12 +2088,49 @@ ok(
     "试听孩子能生成带照片、寄语和科目配色的完整体验海报",
 )
 ok(
+    db.get_trial(trials[0]["id"])["trial_review"]
+    == "第一次体验编程，认真观察、勇敢动手，完成了课堂小挑战。",
+    "生成试听海报时课评会自动保存到试听记录",
+)
+ok(
     db.list_students(keyword="徐在贤") == [],
     "做试听海报不会把孩子偷偷转成正式学员",
 )
 app._close()
 for trial_poster_file in trial_poster_files:
     trial_poster_file.unlink()
+app._open_trial_poster_dialog(db.get_trial(trials[0]["id"]))
+trial_poster_dialog = top_dialog(page)
+ok(
+    find_field(trial_poster_dialog, "试听课评／老师寄语").value
+    == "第一次体验编程，认真观察、勇敢动手，完成了课堂小挑战。",
+    "重新打开试听海报，上次保存的课评会原样回显",
+)
+find_field(trial_poster_dialog, "试听课评／老师寄语").value = (
+    "最终课评：能主动观察问题，勇敢尝试，并把自己的想法清楚表达出来。"
+)
+click(trial_poster_dialog, "保存课评")
+ok(
+    db.get_trial(trials[0]["id"])["trial_review"]
+    == "最终课评：能主动观察问题，勇敢尝试，并把自己的想法清楚表达出来。"
+    and find_text(page.controls[0], "试听课评：最终课评：能主动观察问题"),
+    "课评可以单独保存并立即在试听卡片上回显",
+)
+app.tab = 1
+app.lesson_id = None
+app.schedule_date = trial_date
+app.course_month = trial_date[:7]
+app.course_status_filter = "unclosed"
+app.course_teacher_filter = ""
+app.course_category_filter = ""
+app.course_subject_filter = ""
+app.render()
+ok(
+    find_text(page.controls[0], "试听课评：最终课评：能主动观察问题"),
+    "保存后的试听课评在课程里的试听卡也能看到",
+)
+app.tab = 2
+app.render()
 
 ok(
     db.trial_calendar_day("2026-02-14")["label"].endswith("调休上学日")

@@ -995,6 +995,19 @@ class ScheduleMixin:
                                 if note
                                 else []
                             ),
+                            *(
+                                [
+                                    ft.Text(
+                                        "试听课评："
+                                        + str(trial.get("trial_review") or ""),
+                                        size=12,
+                                        color=ft.Colors.BLUE_800,
+                                        weight=ft.FontWeight.W_500,
+                                    )
+                                ]
+                                if str(trial.get("trial_review") or "").strip()
+                                else []
+                            ),
                         ],
                         spacing=3,
                         expand=True,

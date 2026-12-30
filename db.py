@@ -88,6 +88,7 @@ WEEKDAY_NAMES = ("周一", "周二", "周三", "周四", "周五", "周六", "�
 TRIAL_STATUS = ["待试听", "已试听", "已报名", "没意向"]
 TRIAL_APPOINTMENT_STATUS = ["未安排", "已预约", "已到访", "爽约", "已取消"]
 TRIAL_MINUTES = 60
+TRIAL_REVIEW_MAX_CHARS = 1000
 TRIAL_CLOSE_TIME = "19:30"
 TRIAL_WORKDAY_START = "16:00"
 TRIAL_HOLIDAY_START = "08:00"
@@ -432,6 +433,7 @@ CREATE TABLE IF NOT EXISTS trials (
     trial_teacher_id INTEGER REFERENCES users(id),
     appointment_status TEXT NOT NULL DEFAULT '未安排',
     note        TEXT    NOT NULL DEFAULT '',
+    trial_review TEXT   NOT NULL DEFAULT '',
     student_id  INTEGER REFERENCES students(id) ON DELETE SET NULL,
     owner_teacher_id INTEGER REFERENCES users(id),
     created_at  TEXT    NOT NULL DEFAULT ''
@@ -1172,6 +1174,7 @@ def _migrate(con: sqlite3.Connection) -> None:
     _ensure_column(con, "trials", "owner_teacher_id", "INTEGER REFERENCES users(id)")
     _ensure_column(con, "trials", "trial_start_time", "TEXT NOT NULL DEFAULT ''")
     _ensure_column(con, "trials", "trial_minutes", "INTEGER NOT NULL DEFAULT 60")
+    _ensure_column(con, "trials", "trial_review", "TEXT NOT NULL DEFAULT ''")
     _ensure_column(
         con,
         "trials",
@@ -8357,6 +8360,21 @@ def get_trial(trial_id: int) -> dict | None:
             (trial_id,),
         ).fetchone()
     return dict(row) if row else None
+
+
+def save_trial_review(trial_id: int, review: str) -> str:
+    """保存试听课堂的最终课评；和内部跟进备注分开，可反复修改。"""
+    text = str(review or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if len(text) > TRIAL_REVIEW_MAX_CHARS:
+        raise ValueError(f"试听课评最多 {TRIAL_REVIEW_MAX_CHARS} 个字")
+    with _connect() as con:
+        cur = con.execute(
+            "UPDATE trials SET trial_review = ? WHERE id = ?",
+            (text, int(trial_id)),
+        )
+        if cur.rowcount != 1:
+            raise ValueError("找不到这条试听记录")
+    return text
 
 
 def list_trials(status: str = "", keyword: str = "") -> list[dict]:
