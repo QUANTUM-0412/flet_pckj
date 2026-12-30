@@ -1,4 +1,4 @@
-"""日常小工具：先从 3D 打印积分计算开始。"""
+"""日常小工具：答题、3D 打印积分和分类整理过的网站工具。"""
 
 from __future__ import annotations
 
@@ -63,6 +63,60 @@ def parse_print_hours(value) -> Decimal:
     return hours
 
 
+WEB_TOOL_CATEGORY_STYLES = {
+    "竞赛题库": (
+        ft.Icons.QUIZ_OUTLINED,
+        ft.Colors.DEEP_ORANGE_700,
+        ft.Colors.ORANGE_50,
+    ),
+    "编程学习": (ft.Icons.CODE, ft.Colors.INDIGO_700, ft.Colors.INDIGO_50),
+    "创意制作": (
+        ft.Icons.PALETTE_OUTLINED,
+        ft.Colors.TEAL_700,
+        ft.Colors.TEAL_50,
+    ),
+    "课堂辅助": (
+        ft.Icons.SCHOOL_OUTLINED,
+        ft.Colors.PURPLE_700,
+        ft.Colors.PURPLE_50,
+    ),
+}
+DEFAULT_WEB_TOOL_CATEGORY_STYLE = (
+    ft.Icons.FOLDER_OUTLINED,
+    ft.Colors.BLUE_700,
+    ft.Colors.BLUE_50,
+)
+
+
+def web_tool_category_style(category: str) -> tuple[object, str, str]:
+    """分类标题和卡片共用同一套图标、文字色和浅底色。"""
+    return WEB_TOOL_CATEGORY_STYLES.get(
+        (category or "").strip() or "未分类",
+        DEFAULT_WEB_TOOL_CATEGORY_STYLE,
+    )
+
+
+def group_web_tools_by_category(tools: list[dict]) -> list[tuple[str, list[dict]]]:
+    """按分类聚合网站；建议分类优先，自定义分类随后，未分类放最后。"""
+    grouped: dict[str, list[dict]] = {}
+    for tool in tools:
+        category = str(tool.get("category") or "").strip() or "未分类"
+        grouped.setdefault(category, []).append(tool)
+    preferred = {
+        name: index for index, name in enumerate(db.WEB_TOOL_SUGGESTED_CATEGORIES)
+    }
+
+    def sort_key(item: tuple[str, list[dict]]) -> tuple[int, int, str]:
+        category = item[0]
+        if category in preferred:
+            return (0, preferred[category], "")
+        if category == "未分类":
+            return (2, 0, "")
+        return (1, 0, category)
+
+    return sorted(grouped.items(), key=sort_key)
+
+
 class ToolsMixin:
     """工具栏页面（ClassHoursApp 的一部分）。"""
 
@@ -86,10 +140,49 @@ class ToolsMixin:
             width=DIALOG_WIDTH,
             hint_text="example.com 或 https://example.com",
         )
+        category = _tf(
+            "分类 *",
+            (tool or {}).get("category", ""),
+            width=DIALOG_WIDTH,
+            hint_text="例如 竞赛题库",
+        )
+        known_categories = db.list_web_tool_categories()
+        if known_categories:
+            category.width = None
+            category.expand = True
+            picker = ft.Dropdown(
+                label="已有分类",
+                options=[
+                    ft.DropdownOption(key=name, text=name)
+                    for name in known_categories
+                ],
+                dense=True,
+                width=112,
+                hint_text="选一个",
+                enable_filter=True,
+            )
+
+            def pick_category(e) -> None:
+                name = (e.control.value or "").strip()
+                if not name:
+                    return
+                category.value = name
+                e.control.value = None
+                category.update()
+
+            picker.on_select = pick_category
+            category_input: ft.Control = ft.Row(
+                [category, picker],
+                spacing=6,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            )
+        else:
+            category_input = category
 
         def save(e=None) -> None:
             title.error = None
             url.error = None
+            category.error = None
             try:
                 if editing:
                     db.update_web_tool(
@@ -97,12 +190,14 @@ class ToolsMixin:
                         self._my_user_id() or 0,
                         title.value or "",
                         url.value or "",
+                        category.value or "",
                     )
                 else:
                     db.create_web_tool(
                         self._my_user_id() or 0,
                         title.value or "",
                         url.value or "",
+                        category.value or "",
                     )
             except (PermissionError, ValueError) as err:
                 message = str(err)
@@ -111,6 +206,9 @@ class ToolsMixin:
                 elif "名称" in message:
                     title.error = message
                     title.update()
+                elif "分类" in message:
+                    category.error = message
+                    category.update()
                 else:
                     url.error = message
                     url.update()
@@ -124,8 +222,10 @@ class ToolsMixin:
                     [
                         title,
                         url,
+                        category_input,
                         ft.Text(
-                            "网址可以省略 https://；所有人都能打开，只有管理员能修改。",
+                            "分类可手填，也可从「已有分类」里选；"
+                            "同类网站会自动排在一起。",
                             size=11,
                             color=ft.Colors.GREY_600,
                         ),
@@ -142,6 +242,8 @@ class ToolsMixin:
         )
 
     def _web_tool_card(self, tool: dict) -> ft.Container:
+        category = str(tool.get("category") or "").strip() or "未分类"
+        category_icon, category_color, category_bg = web_tool_category_style(category)
         admin_actions = (
             [
                 ft.IconButton(
@@ -172,20 +274,20 @@ class ToolsMixin:
                         [
                             ft.Container(
                                 ft.Icon(
-                                    ft.Icons.LANGUAGE,
+                                    category_icon,
                                     size=20,
-                                    color=ft.Colors.BLUE_700,
+                                    color=category_color,
                                 ),
                                 width=36,
                                 height=36,
                                 border_radius=8,
-                                bgcolor=ft.Colors.BLUE_50,
+                                bgcolor=category_bg,
                                 alignment=ft.Alignment.CENTER,
                             ),
                             ft.Text(
-                                "网站工具",
+                                category,
                                 size=11,
-                                color=ft.Colors.GREY_600,
+                                color=category_color,
                                 expand=True,
                             ),
                             *admin_actions,
@@ -229,25 +331,63 @@ class ToolsMixin:
             border=ft.Border.all(1, ft.Colors.GREY_300),
         )
 
+    def _web_tool_group(self, category: str, tools: list[dict]) -> ft.Control:
+        icon, color, bgcolor = web_tool_category_style(category)
+        return ft.Column(
+            [
+                ft.Row(
+                    [
+                        ft.Container(
+                            ft.Icon(icon, size=18, color=color),
+                            width=30,
+                            height=30,
+                            border_radius=8,
+                            bgcolor=bgcolor,
+                            alignment=ft.Alignment.CENTER,
+                        ),
+                        ft.Text(
+                            category,
+                            size=14,
+                            weight=ft.FontWeight.W_600,
+                        ),
+                        ft.Text(
+                            f"{len(tools)} 个",
+                            size=11,
+                            color=ft.Colors.GREY_600,
+                        ),
+                    ],
+                    spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+                ft.ResponsiveRow(
+                    [
+                        ft.Container(
+                            self._web_tool_card(tool),
+                            col={"xs": 12, "md": 6},
+                        )
+                        for tool in tools
+                    ],
+                    spacing=12,
+                    run_spacing=12,
+                ),
+            ],
+            spacing=8,
+        )
+
     def _web_tools_view(self) -> ft.Control:
         tools = db.list_web_tools()
         if tools:
-            body: ft.Control = ft.ResponsiveRow(
-                [
-                    ft.Container(
-                        self._web_tool_card(tool),
-                        col={"xs": 12, "md": 6},
-                    )
-                    for tool in tools
-                ],
-                spacing=12,
-                run_spacing=12,
+            groups = group_web_tools_by_category(tools)
+            body: ft.Control = ft.Column(
+                [self._web_tool_group(category, rows) for category, rows in groups],
+                spacing=18,
             )
         else:
             body = ft.Container(
                 ft.Text(
                     (
-                        "还没有网站工具。点右上角「添加网站」，每个网址都会成为一张独立工具卡。"
+                        "还没有网站工具。点右上角「添加网站」，填写分类后，"
+                        "同类网站会自动排在一起。"
                         if self.is_admin()
                         else "管理员还没有添加网站工具。"
                     ),
@@ -521,7 +661,7 @@ class ToolsMixin:
             [
                 self._header(
                     "工具栏",
-                    "答题、打印积分和网站链接分别进入各自工作区。",
+                    "答题、打印积分和网站链接分别进入各自工作区；网站工具按用途分组。",
                     [actions] if actions is not None else None,
                 ),
                 self._tools_selector(sections, selected),

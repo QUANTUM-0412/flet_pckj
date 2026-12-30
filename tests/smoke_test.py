@@ -28,6 +28,7 @@ from ui.shell import TAB_DASHBOARD  # noqa: E402
 from ui.tools import (  # noqa: E402
     calculate_3d_print_points,
     format_print_hours,
+    group_web_tools_by_category,
     parse_print_hours,
     print_half_hour_units,
 )
@@ -431,6 +432,21 @@ ok(
 
 print("2c. 网站工具")
 ok(
+    [
+        category
+        for category, _rows in group_web_tools_by_category(
+            [
+                {"id": 1, "category": ""},
+                {"id": 2, "category": "创意制作"},
+                {"id": 3, "category": "我的收藏"},
+                {"id": 4, "category": "竞赛题库"},
+            ]
+        )
+    ]
+    == ["竞赛题库", "创意制作", "我的收藏", "未分类"],
+    "网站工具按用途分组，自定义分类随后，未分类放最后",
+)
+ok(
     db.normalize_web_tool_url("scratch.mit.edu") == "https://scratch.mit.edu",
     "网址省略 https:// 时自动补全",
 )
@@ -456,6 +472,7 @@ click(page.controls[0], "添加网站")
 dlg = top_dialog(page)
 find_field(dlg, "网站名称 *").value = "Scratch 官网"
 find_field(dlg, "网址 *").value = "scratch.mit.edu"
+find_field(dlg, "分类 *").value = "编程学习"
 click(dlg, "添加网站")
 app._close()
 web_tools = db.list_web_tools()
@@ -465,21 +482,31 @@ ok(
     and web_tools[0]["url"] == "https://scratch.mit.edu",
     "root 添加的网站会成为一个独立工具",
 )
+ok(web_tools[0]["category"] == "编程学习", "添加网站时可以填写分类")
 ok(
     find_text(page.controls[0], "Scratch 官网")
+    and find_text(page.controls[0], "编程学习")
+    and find_text(page.controls[0], "1 个")
     and any(
         isinstance(c, ft.IconButton) and c.tooltip == "编辑网站工具"
         for c in walk(page.controls[0])
     ),
-    "root 能看到网站工具和编辑入口",
+    "root 能看到分类分组、网站工具和编辑入口",
 )
 
 app._open_web_tool_dialog(web_tools[0])
 dlg = top_dialog(page)
 find_field(dlg, "网站名称 *").value = "Scratch 编程"
+find_field(dlg, "分类 *").value = "创意制作"
 click(dlg, "保存修改")
 app._close()
-ok(db.list_web_tools()[0]["title"] == "Scratch 编程", "root 能编辑网站工具")
+edited_tool = db.list_web_tools()[0]
+ok(
+    edited_tool["title"] == "Scratch 编程"
+    and edited_tool["category"] == "创意制作"
+    and find_text(page.controls[0], "创意制作"),
+    "root 能编辑网站工具并调整分类",
+)
 
 class FakeBookmarkLauncher:
     def __init__(self):

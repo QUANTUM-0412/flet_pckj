@@ -68,6 +68,7 @@ LEVEL_TYPES = ["正课", "竞赛", "考级", "托管", "社团"]
 COMPETITION_RESULTS = ["一等奖", "二等奖", "三等奖", "鼓励奖"]
 EXAM_RESULTS = ["优秀", "良好", "通过"]
 EXAM_LEVELS = ["1级", "2级", "3级", "4级"]
+WEB_TOOL_SUGGESTED_CATEGORIES = ["竞赛题库", "编程学习", "创意制作", "课堂辅助"]
 GRADE_PROGRESSION = {
     "一年级": "二年级",
     "二年级": "三年级",
@@ -542,6 +543,7 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS web_tools (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,
     created_by_user_id  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    category            TEXT    NOT NULL DEFAULT '未分类',
     title               TEXT    NOT NULL DEFAULT '',
     url                 TEXT    NOT NULL DEFAULT '',
     created_at          TEXT    NOT NULL DEFAULT '',
@@ -812,6 +814,10 @@ def _migrate_levels_event_unique(con: sqlite3.Connection) -> None:
 
 def _migrate(con: sqlite3.Connection) -> None:
     """老数据库补新字段。"""
+    _ensure_column(con, "web_tools", "category", "TEXT NOT NULL DEFAULT '未分类'")
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_web_tools_category ON web_tools(category)"
+    )
     _ensure_column(con, "levels", "default_teacher_id", "INTEGER REFERENCES users(id)")
     _ensure_column(con, "levels", "level_type", "TEXT NOT NULL DEFAULT '正课'")
     _ensure_column(con, "levels", "badge_category", "TEXT NOT NULL DEFAULT ''")
@@ -4411,13 +4417,16 @@ def normalize_web_tool_url(value: str) -> str:
     )
 
 
-def _web_tool_values(title: str, url: str) -> tuple[str, str]:
+def _web_tool_values(title: str, url: str, category: str = "未分类") -> tuple[str, str, str]:
     clean_title = str(title or "").strip()
     if not clean_title:
         raise ValueError("请填写网站名称")
     if len(clean_title) > 80:
         raise ValueError("网站名称最多 80 个字")
-    return clean_title, normalize_web_tool_url(url)
+    clean_category = str(category or "").strip() or "未分类"
+    if len(clean_category) > 20:
+        raise ValueError("分类最多 20 个字")
+    return clean_title, normalize_web_tool_url(url), clean_category
 
 
 def _require_root_for_web_tool(con: sqlite3.Connection, user_id: int) -> int:
@@ -4444,30 +4453,76 @@ def list_web_tools() -> list[dict]:
         ]
 
 
-def create_web_tool(user_id: int, title: str, url: str) -> int:
-    clean_title, clean_url = _web_tool_values(title, url)
+def list_web_tool_categories() -> list[str]:
+    """管理员添加或编辑网站时，可直接挑选已经用过的分类。"""
+    with _connect() as con:
+        categories = {
+            str(row["category"] or "").strip()
+            for row in con.execute("SELECT DISTINCT category FROM web_tools").fetchall()
+        }
+    categories.discard("")
+    suggested = {
+        name: index
+        for index, name in enumerate(WEB_TOOL_SUGGESTED_CATEGORIES)
+    }
+    return sorted(
+        categories,
+        key=lambda name: (
+            1 if name == "未分类" else 0,
+            suggested.get(name, len(suggested)),
+            name,
+        ),
+    )
+
+
+def create_web_tool(
+    user_id: int,
+    title: str,
+    url: str,
+    category: str = "未分类",
+) -> int:
+    clean_title, clean_url, clean_category = _web_tool_values(title, url, category)
     now_text = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with _connect() as con:
         actor_id = _require_root_for_web_tool(con, user_id)
         cur = con.execute(
             """INSERT INTO web_tools(
-                   created_by_user_id, title, url, created_at, updated_at
-               ) VALUES(?, ?, ?, ?, ?)""",
-            (actor_id, clean_title, clean_url, now_text, now_text),
+                   created_by_user_id, category, title, url, created_at, updated_at
+               ) VALUES(?, ?, ?, ?, ?, ?)""",
+            (
+                actor_id,
+                clean_category,
+                clean_title,
+                clean_url,
+                now_text,
+                now_text,
+            ),
         )
         return int(cur.lastrowid)
 
 
-def update_web_tool(tool_id: int, user_id: int, title: str, url: str) -> None:
-    clean_title, clean_url = _web_tool_values(title, url)
+def update_web_tool(
+    tool_id: int,
+    user_id: int,
+    title: str,
+    url: str,
+    category: str | None = None,
+) -> None:
     now_text = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with _connect() as con:
         _require_root_for_web_tool(con, user_id)
+        if category is None:
+            row = con.execute(
+                "SELECT category FROM web_tools WHERE id = ?",
+                (int(tool_id),),
+            ).fetchone()
+            category = str(row["category"] or "") if row is not None else ""
+        clean_title, clean_url, clean_category = _web_tool_values(title, url, category)
         cur = con.execute(
             """UPDATE web_tools
-                  SET title = ?, url = ?, updated_at = ?
+                  SET category = ?, title = ?, url = ?, updated_at = ?
                 WHERE id = ?""",
-            (clean_title, clean_url, now_text, int(tool_id)),
+            (clean_category, clean_title, clean_url, now_text, int(tool_id)),
         )
         if cur.rowcount != 1:
             raise ValueError("找不到这个网站工具")
