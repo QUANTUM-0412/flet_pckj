@@ -999,10 +999,25 @@ class ScheduleMixin:
                         spacing=3,
                         expand=True,
                     ),
-                    ft.TextButton(
-                        "试听详情",
-                        icon=ft.Icons.EDIT_CALENDAR,
-                        on_click=lambda e, row=trial: self._open_trial_dialog(row),
+                    ft.Column(
+                        [
+                            ft.TextButton(
+                                "试听详情",
+                                icon=ft.Icons.EDIT_CALENDAR,
+                                on_click=lambda e, row=trial: (
+                                    self._open_trial_dialog(row)
+                                ),
+                            ),
+                            ft.TextButton(
+                                "做海报",
+                                icon=ft.Icons.AUTO_AWESOME,
+                                on_click=lambda e, row=trial: (
+                                    self._open_trial_poster_dialog(row)
+                                ),
+                            ),
+                        ],
+                        spacing=0,
+                        tight=True,
                     ),
                 ],
                 spacing=10,

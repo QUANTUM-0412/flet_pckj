@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import os
 import pathlib
 import sqlite3
@@ -14,6 +15,8 @@ import tempfile
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
+
+from PIL import Image as _TrialImage
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -2035,6 +2038,61 @@ ok(find_text(page.controls[0], "试过核桃，妈妈是老师"), "备注也能�
 ok(find_text(page.controls[0], "试听时间表"), "试听模块里有老师时间表")
 ok(find_button(page.controls[0], "生成家长时段图") is not None, "能生成家长时段图")
 ok(find_text(page.controls[0], "周一休息"), "试听时间表默认显示周一休息")
+ok(find_button(page.controls[0], "做海报") is not None, "试听记录也有「做海报」入口")
+app._open_trial_poster_dialog(trials[0])
+trial_poster_dialog = top_dialog(page)
+ok(
+    find_field(trial_poster_dialog, "试听课堂亮点／老师寄语") is not None
+    and find_dropdown(trial_poster_dialog, "体验科目（决定海报配色）") is not None
+    and find_button(trial_poster_dialog, "生成试听海报") is not None,
+    "试听海报可以填写寄语、选择科目配色",
+)
+trial_photo_buffer = io.BytesIO()
+_TrialImage.new("RGB", (800, 600), (75, 145, 215)).save(
+    trial_photo_buffer, "JPEG", quality=90
+)
+click(trial_poster_dialog, "选择照片")
+app._on_files_picked(
+    SimpleNamespace(
+        files=[
+            SimpleNamespace(
+                name="试听课堂.jpg",
+                bytes=trial_photo_buffer.getvalue(),
+            )
+        ]
+    )
+)
+ok(
+    find_text(trial_poster_dialog, "已选 1 张：试听课堂.jpg"),
+    "试听海报能直接选课堂照片",
+)
+find_field(trial_poster_dialog, "试听课堂亮点／老师寄语").value = (
+    "第一次体验编程，认真观察、勇敢动手，完成了课堂小挑战。"
+)
+find_dropdown(trial_poster_dialog, "体验科目（决定海报配色）").value = "GPL"
+click(trial_poster_dialog, "生成试听海报")
+trial_poster_dialog = top_dialog(page)
+trial_poster_files = sorted(
+    (db.UPLOAD_DIR / "posters").glob("poster_t*.jpg")
+)
+ok(
+    find_text(trial_poster_dialog, "试听体验海报")
+    and any(
+        isinstance(control, ft.Image)
+        and str(control.src).startswith("/posters/poster_t")
+        for control in walk(trial_poster_dialog)
+    )
+    and len(trial_poster_files) == 1
+    and _TrialImage.open(trial_poster_files[0]).width == 1080,
+    "试听孩子能生成带照片、寄语和科目配色的完整体验海报",
+)
+ok(
+    db.list_students(keyword="徐在贤") == [],
+    "做试听海报不会把孩子偷偷转成正式学员",
+)
+app._close()
+for trial_poster_file in trial_poster_files:
+    trial_poster_file.unlink()
 
 ok(
     db.trial_calendar_day("2026-02-14")["label"].endswith("调休上学日")

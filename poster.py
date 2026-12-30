@@ -963,6 +963,8 @@ def _tag_colors(tag: str, theme: Theme) -> tuple[tuple[int, int, int], tuple[int
         return (228, 246, 235), (24, 122, 74)
     if tag.startswith("时长"):
         return (241, 243, 245), (74, 85, 97)
+    if tag.startswith("试听体验"):
+        return (255, 239, 218), (164, 82, 0)
     return theme.soft, theme.accent_dark
 
 

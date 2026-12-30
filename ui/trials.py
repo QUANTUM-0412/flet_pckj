@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import flet as ft
 
 import db
+import keywords
+import poster
 import trial_times
 from .common import (
     DIALOG_WIDTH,
@@ -703,6 +705,13 @@ class TrialsMixin:
                 ft.Text("已跟进，等管理员转正式", size=11, color=ft.Colors.GREY_500)
             )
         buttons.append(
+            ft.TextButton(
+                "做海报",
+                icon=ft.Icons.AUTO_AWESOME,
+                on_click=lambda e, row=t: self._open_trial_poster_dialog(row),
+            )
+        )
+        buttons.append(
             ft.TextButton("编辑", icon=ft.Icons.EDIT, on_click=lambda e, row=t: self._open_trial_dialog(row))
         )
         if (
@@ -755,6 +764,284 @@ class TrialsMixin:
             )
         lines.append(ft.Row(buttons, spacing=4, wrap=True, alignment=ft.MainAxisAlignment.END))
         return self._card(ft.Column(lines, spacing=6))
+
+    def _open_trial_poster_dialog(self, trial: dict) -> None:
+        """试听没有点名和作业，单独选照片、写课堂亮点也能做成长图。"""
+        current = db.get_trial(int(trial["id"])) or dict(trial)
+        selected_photos: list[bytes] = []
+        selected_names: list[str] = []
+        highlight = _tf(
+            "试听课堂亮点／老师寄语",
+            width=DIALOG_WIDTH,
+            multiline=True,
+            min_lines=3,
+            max_lines=6,
+            max_length=300,
+            hint_text="例如：第一次体验图形化编程，能认真观察、勇敢动手尝试。",
+        )
+        subjects = sorted(
+            {
+                str(level["subject"] or "").strip()
+                for level in db.list_levels(active_only=True)
+                if str(level["subject"] or "").strip()
+            }
+        )
+        subject = _dd(
+            "体验科目（决定海报配色）",
+            [ft.DropdownOption(key="", text="通用科创风")]
+            + _opts([(name, name) for name in subjects]),
+            value="",
+            width=DIALOG_WIDTH,
+        )
+        photo_note = ft.Text(
+            "还没选照片。最多 4 张；第一张是主图，其余排成底部作品小图。",
+            size=11,
+            color=ft.Colors.GREY_600,
+        )
+
+        def picked(files: list) -> None:
+            selected_photos.clear()
+            selected_names.clear()
+            rejected = 0
+            for item in files:
+                raw = getattr(item, "bytes", None)
+                name = str(getattr(item, "name", "") or "照片")
+                if not raw:
+                    continue
+                if len(selected_photos) >= 4:
+                    rejected += 1
+                    continue
+                selected_photos.append(bytes(raw))
+                selected_names.append(name)
+            if selected_photos:
+                photo_note.value = (
+                    f"已选 {len(selected_photos)} 张："
+                    + "、".join(selected_names)
+                    + ("（超过 4 张的没有加入）" if rejected else "")
+                )
+                photo_note.color = ft.Colors.BLUE_700
+            else:
+                photo_note.value = "还没有选到可用照片。"
+                photo_note.color = ft.Colors.GREY_600
+            photo_note.update()
+
+        def prepare_picker(e=None) -> None:
+            self._files_callback = picked
+
+        def clear_photos(e=None) -> None:
+            selected_photos.clear()
+            selected_names.clear()
+            photo_note.value = (
+                "照片已清空；不选照片也能生成纯文字试听海报。"
+            )
+            photo_note.color = ft.Colors.GREY_600
+            photo_note.update()
+
+        def generate(e=None) -> None:
+            comment = (highlight.value or "").strip()
+            chosen_subject = (subject.value or "").strip()
+            photos = list(selected_photos)
+            self.page.pop_dialog()
+            self._open_trial_poster(
+                current,
+                comment,
+                photos,
+                subject=chosen_subject,
+            )
+
+        trial_when = ""
+        if current.get("trial_on"):
+            trial_when = _date_text(current["trial_on"])
+            if current.get("trial_start_time"):
+                trial_when += f" {current['trial_start_time']}"
+        teacher_name = (
+            current.get("trial_teacher_name")
+            or current.get("owner_teacher_name")
+            or "待定"
+        )
+        info = " · ".join(
+            item
+            for item in (
+                trial_when or "还没排试听时间",
+                current.get("grade") or "",
+                f"试听老师：{teacher_name}",
+            )
+            if item
+        )
+        self._show(
+            self._dialog(
+                "做试听体验海报",
+                self._form_column(
+                    [
+                        ft.Text(
+                            info,
+                            size=12,
+                            color=ft.Colors.GREY_700,
+                        ),
+                        highlight,
+                        subject,
+                        ft.Row(
+                            [
+                                ft.Button(
+                                    "选择照片",
+                                    icon=ft.Icons.ADD_PHOTO_ALTERNATE_OUTLINED,
+                                    on_click=prepare_picker,
+                                    action=ft.PickFiles(
+                                        self.picker,
+                                        allow_multiple=True,
+                                        with_data=True,
+                                        compression_quality=0,
+                                        file_type=ft.FilePickerFileType.IMAGE,
+                                    ),
+                                ),
+                                ft.TextButton(
+                                    "清空照片",
+                                    on_click=clear_photos,
+                                ),
+                            ],
+                            spacing=4,
+                            wrap=True,
+                        ),
+                        photo_note,
+                        ft.Text(
+                            "寄语留空也可以生成；内容只放进海报，不会改掉试听跟进备注。",
+                            size=11,
+                            color=ft.Colors.GREY_600,
+                        ),
+                    ]
+                ),
+                [
+                    ft.TextButton("取消", on_click=self._close),
+                    ft.Button(
+                        "生成试听海报",
+                        icon=ft.Icons.AUTO_AWESOME,
+                        on_click=generate,
+                    ),
+                ],
+            )
+        )
+
+    def _trial_poster_data(
+        self,
+        trial: dict,
+        comment: str = "",
+        photos: list[bytes] | None = None,
+        *,
+        subject: str = "",
+    ) -> poster.PosterData:
+        minutes = int(trial.get("trial_minutes") or db.TRIAL_MINUTES)
+        date_line = " ".join(
+            item
+            for item in (
+                _date_text(str(trial.get("trial_on") or "")),
+                str(trial.get("trial_start_time") or ""),
+            )
+            if item
+        )
+        highlight = (comment or "").strip() or (
+            "第一次来到试听课堂，认真观察、勇敢尝试，"
+            "留下了属于自己的课堂足迹。"
+        )
+        class_bits = [
+            "试听体验",
+            str(trial.get("grade") or "").strip(),
+            f"{minutes} 分钟",
+        ]
+        teacher = (
+            trial.get("trial_teacher_name")
+            or trial.get("owner_teacher_name")
+            or ""
+        )
+        tags = ["试听体验", f"{minutes} 分钟"]
+        if str(trial.get("grade") or "").strip():
+            tags.insert(1, str(trial["grade"]).strip())
+        photos = list(photos or [])
+        return poster.PosterData(
+            student_name="试听体验",
+            date_line=date_line,
+            class_line=" · ".join(item for item in class_bits if item),
+            subject=(subject or "").strip(),
+            brand=db.get_meta("poster_brand"),
+            logo=self._poster_logo_bytes(),
+            contact=db.get_meta("poster_contact"),
+            qr_code=self._poster_qr_bytes(),
+            lesson_comment=highlight,
+            student_comment="",
+            teacher_name=poster.teacher_label(str(teacher)),
+            tags=tuple(tags),
+            keywords=tuple(keywords.extract_keywords(highlight)),
+            portrait_photo=photos[0] if photos else b"",
+            work_photos=tuple(photos[1:4]),
+            seed="|".join(
+                (
+                    "trial",
+                    str(trial.get("id") or ""),
+                    str(trial.get("trial_on") or ""),
+                    str(trial.get("trial_start_time") or ""),
+                )
+            ),
+        )
+
+    def _make_trial_poster(
+        self,
+        trial: dict,
+        comment: str,
+        photos: list[bytes],
+        *,
+        subject: str = "",
+        include_qr: bool = True,
+    ) -> Path:
+        data = self._trial_poster_data(
+            trial,
+            comment,
+            photos,
+            subject=subject,
+        )
+        blob = poster.build_poster(data, include_qr=include_qr)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        path = (
+            self._poster_dir()
+            / f"poster_t{int(trial['id'])}_{trial.get('trial_on') or 'nodate'}_"
+            f"{stamp}{'' if include_qr else '_noqr'}.jpg"
+        )
+        path.write_bytes(blob)
+        return path
+
+    def _open_trial_poster(
+        self,
+        trial: dict,
+        comment: str,
+        photos: list[bytes],
+        *,
+        subject: str = "",
+        include_qr: bool = True,
+    ) -> None:
+        def show_variant(want_qr: bool) -> None:
+            try:
+                path = self._make_trial_poster(
+                    trial,
+                    comment,
+                    photos,
+                    subject=subject,
+                    include_qr=want_qr,
+                )
+            except poster.PosterError as err:
+                self._toast(str(err))
+                return
+            except OSError:
+                self._toast("海报存不下来，检查一下 data 文件夹的权限")
+                return
+            title = "试听体验海报"
+            if not want_qr and self._poster_qr_bytes():
+                title += "（无二维码版）"
+            self._show_poster_dialog(
+                path,
+                title,
+                include_qr=want_qr,
+                on_toggle_variant=lambda: show_variant(not want_qr),
+            )
+
+        show_variant(include_qr)
 
     def _convert_trial_with_account(self, trial: dict) -> int:
         """试听本身不建账号；转成正式学员时建档并自动生成账号。"""
