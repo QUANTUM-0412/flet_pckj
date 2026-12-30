@@ -652,7 +652,7 @@ class ScheduleMixin:
         if keyword:
             cards, count = self._lesson_search_cards()
             trial_cards = [
-                self._day_trial_row(trial, show_date=True)
+                self._course_trial_row(trial)
                 for trial in db.list_trials(keyword=keyword)
                 if trial.get("trial_on")
                 and str(trial.get("trial_start_time") or "").strip()
@@ -839,7 +839,7 @@ class ScheduleMixin:
                 )
             ]
         trial_rows: list[ft.Control] = [
-            self._day_trial_row(trial, show_date=True)
+            self._course_trial_row(trial)
             for trial in filtered_trials
         ]
         if not trial_rows:
@@ -916,61 +916,70 @@ class ScheduleMixin:
         self.schedule_date = date.today().isoformat()
         self.render()
 
-    def _day_trial_row(
-        self, trial: dict, *, show_date: bool = False
-    ) -> ft.Container:
-        """试听在当天课程和月度课程清单里的卡片，和正式课明显区分。"""
-        appointment = str(trial.get("appointment_status") or "未安排")
-        status_color = {
+    def _trial_appointment_color(self, appointment: str) -> str:
+        return {
             "已到访": ft.Colors.GREEN_700,
             "已预约": ft.Colors.INDIGO_700,
             "未安排": ft.Colors.ORANGE_700,
             "爽约": ft.Colors.RED_700,
             "已取消": ft.Colors.GREY_500,
         }.get(appointment, ft.Colors.GREY_600)
+
+    def _trial_slot_text(self, trial: dict) -> str:
         start_text = str(trial.get("trial_start_time") or "").strip()
         try:
             start_minutes = db._time_minutes(start_text)
             end_text = db._minutes_time(
-                start_minutes + int(trial.get("trial_minutes") or db.TRIAL_MINUTES)
+                start_minutes
+                + int(trial.get("trial_minutes") or db.TRIAL_MINUTES)
             )
-            slot_text = f"{start_text}–{end_text}"
+            return f"{start_text}–{end_text}"
         except ValueError:
-            slot_text = start_text
-        date_text = _date_text(str(trial.get("trial_on") or "")) if show_date else ""
-        heading_bits = [
-            date_text,
-            slot_text,
-            f"试听｜{trial.get('name') or '未填姓名'}",
-        ]
+            return start_text
+
+    def _trial_course_title(self, trial: dict) -> str:
         subject = str(trial.get("trial_subject") or "").strip()
+        name = trial.get("name") or "未填姓名"
+        return f"{subject + ' · ' if subject else ''}试听｜{name}"
+
+    def _trial_action_buttons(self, trial: dict) -> list[ft.Control]:
+        return [
+            ft.TextButton(
+                "试听详情",
+                icon=ft.Icons.EDIT_CALENDAR,
+                on_click=lambda e, row=trial: self._open_trial_dialog(row),
+            ),
+            ft.TextButton(
+                "做海报",
+                icon=ft.Icons.AUTO_AWESOME,
+                on_click=lambda e, row=trial: (
+                    self._open_trial_poster_dialog(row)
+                ),
+            ),
+        ]
+
+    def _day_trial_row(self, trial: dict) -> ft.Container:
+        """当天课程里的试听：沿用正式课的一行标题、一行摘要、右侧操作。"""
+        appointment = str(trial.get("appointment_status") or "未安排")
+        subject = str(trial.get("trial_subject") or "").strip()
+        title = (
+            f"{trial.get('trial_start_time') or ''} · "
+            f"{subject + ' ' if subject else ''}试听｜{trial.get('name') or '未填姓名'}"
+        )
         details = [
-            f"{subject} 试听（不扣课时）" if subject else "试听（不扣课时）",
-            (
-                f"老师：{trial['trial_teacher_name']}"
-                if trial.get("trial_teacher_name")
-                else "老师待定"
-            ),
-            f"{int(trial.get('trial_minutes') or db.TRIAL_MINUTES)} 分钟",
+            item
+            for item in (
+                str(trial.get("grade") or "").strip(),
+                (
+                    f"老师：{trial['trial_teacher_name']}"
+                    if trial.get("trial_teacher_name")
+                    else "老师待定"
+                ),
+                f"{int(trial.get('trial_minutes') or db.TRIAL_MINUTES)} 分钟",
+                "不扣课时",
+            )
+            if item
         ]
-        if trial.get("grade"):
-            details.insert(1, str(trial["grade"]))
-        note = str(trial.get("note") or "").strip()
-        follow_bits = [
-            f"意向：{trial['intent_level']}" if trial.get("intent_level") else "",
-            (
-                f"下次跟进：{_date_text(str(trial['next_follow_up_on']))}"
-                if trial.get("next_follow_up_on")
-                else ""
-            ),
-            (
-                f"下一步：{trial['next_action']}"
-                if str(trial.get("next_action") or "").strip()
-                else ""
-            ),
-        ]
-        follow_text = " · ".join(item for item in follow_bits if item)
-        passive = appointment in {"爽约", "已取消"}
         return ft.Container(
             ft.Row(
                 [
@@ -979,17 +988,14 @@ class ScheduleMixin:
                             ft.Row(
                                 [
                                     ft.Text(
-                                        " ".join(x for x in heading_bits if x),
+                                        title,
                                         size=14,
                                         weight=ft.FontWeight.W_600,
-                                        color=(
-                                            ft.Colors.GREY_700
-                                            if passive
-                                            else ft.Colors.PURPLE_800
-                                        ),
                                     ),
-                                    _chip("试听", ft.Colors.PURPLE_700),
-                                    _chip(appointment, status_color),
+                                    _chip(
+                                        appointment,
+                                        self._trial_appointment_color(appointment),
+                                    ),
                                 ],
                                 spacing=6,
                                 wrap=True,
@@ -998,65 +1004,14 @@ class ScheduleMixin:
                             ft.Text(
                                 " · ".join(details),
                                 size=12,
-                                color=ft.Colors.GREY_700,
-                            ),
-                            *(
-                                [
-                                    ft.Text(
-                                        note,
-                                        size=12,
-                                        color=ft.Colors.GREY_600,
-                                    )
-                                ]
-                                if note
-                                else []
-                            ),
-                            *(
-                                [
-                                    ft.Text(
-                                        follow_text,
-                                        size=12,
-                                        color=ft.Colors.ORANGE_800,
-                                        weight=ft.FontWeight.W_500,
-                                    )
-                                ]
-                                if follow_text
-                                else []
-                            ),
-                            *(
-                                [
-                                    ft.Text(
-                                        "试听课评："
-                                        + str(trial.get("trial_review") or ""),
-                                        size=12,
-                                        color=ft.Colors.BLUE_800,
-                                        weight=ft.FontWeight.W_500,
-                                    )
-                                ]
-                                if str(trial.get("trial_review") or "").strip()
-                                else []
+                                color=ft.Colors.GREY_600,
                             ),
                         ],
-                        spacing=3,
+                        spacing=2,
                         expand=True,
                     ),
-                    ft.Column(
-                        [
-                            ft.TextButton(
-                                "试听详情",
-                                icon=ft.Icons.EDIT_CALENDAR,
-                                on_click=lambda e, row=trial: (
-                                    self._open_trial_dialog(row)
-                                ),
-                            ),
-                            ft.TextButton(
-                                "做海报",
-                                icon=ft.Icons.AUTO_AWESOME,
-                                on_click=lambda e, row=trial: (
-                                    self._open_trial_poster_dialog(row)
-                                ),
-                            ),
-                        ],
+                    ft.Row(
+                        self._trial_action_buttons(trial),
                         spacing=0,
                         tight=True,
                     ),
@@ -1066,11 +1021,69 @@ class ScheduleMixin:
             ),
             padding=10,
             border_radius=10,
-            bgcolor=ft.Colors.GREY_50 if passive else ft.Colors.PURPLE_50,
-            border=ft.Border.all(
-                1,
-                ft.Colors.GREY_200 if passive else ft.Colors.PURPLE_100,
+            bgcolor=ft.Colors.GREY_50,
+        )
+
+    def _course_trial_row(self, trial: dict) -> ft.Container:
+        """月度课程清单里的试听：字段、层次和按钮位置都跟随正式课程卡。"""
+        appointment = str(trial.get("appointment_status") or "未安排")
+        bits = [
+            _date_text(str(trial.get("trial_on") or "")),
+            self._trial_slot_text(trial),
+        ]
+        if trial.get("grade"):
+            bits.append(str(trial["grade"]))
+        bits.append(
+            (
+                f"老师：{trial['trial_teacher_name']}"
+                if trial.get("trial_teacher_name")
+                else "老师待定"
+            )
+        )
+        bits.extend(
+            [
+                f"{int(trial.get('trial_minutes') or db.TRIAL_MINUTES)} 分钟",
+                "试听不扣课时",
+            ]
+        )
+        return ft.Container(
+            ft.Column(
+                [
+                    ft.Row(
+                        [
+                            ft.Text(
+                                self._trial_course_title(trial),
+                                size=14,
+                                weight=ft.FontWeight.W_600,
+                            ),
+                            _chip(
+                                appointment,
+                                self._trial_appointment_color(appointment),
+                            ),
+                        ],
+                        spacing=6,
+                        tight=True,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                    ft.Text(
+                        " · ".join(item for item in bits if item),
+                        size=12,
+                        color=ft.Colors.GREY_600,
+                        max_lines=1,
+                        overflow=ft.TextOverflow.ELLIPSIS,
+                    ),
+                    ft.Row(
+                        self._trial_action_buttons(trial),
+                        spacing=0,
+                        tight=True,
+                    ),
+                ],
+                spacing=2,
+                tight=True,
             ),
+            padding=10,
+            border_radius=10,
+            bgcolor=ft.Colors.GREY_50,
         )
 
     def _day_lesson_row(

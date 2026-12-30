@@ -67,7 +67,7 @@ DEFAULT_LEVELS: list[tuple[str, str, int]] = [
 
 STUDENT_STATUS = ["在读", "停课", "离校"]
 GENDER_OPTIONS = ["男", "女"]
-GRADE_OPTIONS = ["一年级", "二年级", "三年级", "四年级", "五年级", "六年级", "初一", "初二", "初三"]
+GRADE_OPTIONS = ["幼儿园", "一年级", "二年级", "三年级", "四年级", "五年级", "六年级", "初一", "初二", "初三"]
 BADGE_CATEGORIES = ["竞赛", "考级"]
 LEVEL_TYPES = ["正课", "竞赛", "考级", "托管", "社团"]
 COMPETITION_RESULTS = ["一等奖", "二等奖", "三等奖", "鼓励奖"]
@@ -75,6 +75,7 @@ EXAM_RESULTS = ["优秀", "良好", "通过"]
 EXAM_LEVELS = ["1级", "2级", "3级", "4级"]
 WEB_TOOL_SUGGESTED_CATEGORIES = ["竞赛题库", "编程学习", "创意制作", "课堂辅助"]
 GRADE_PROGRESSION = {
+    "幼儿园": "一年级",
     "一年级": "二年级",
     "二年级": "三年级",
     "三年级": "四年级",
@@ -2301,16 +2302,18 @@ def _academic_year(on_date: date | str | None = None) -> int:
 def grade_from_birth_date(
     birth_date: str, on_date: date | str | None = None
 ) -> str:
-    """按 8 月 31 日前满 6 岁入一年级，计算当前学年应在的年级。"""
+    """按 8 月 31 日前满 6 岁入一年级，推算当前年级；入学前归为幼儿园。"""
     try:
         born = date.fromisoformat((birth_date or "").strip())
     except ValueError:
         return ""
     entry_year = born.year + (6 if (born.month, born.day) <= (8, 31) else 7)
     index = _academic_year(on_date) - entry_year
-    if index < 0:
+    if index < -3:
         return ""
-    return GRADE_OPTIONS[min(index, len(GRADE_OPTIONS) - 1)]
+    if index < 0:
+        return "幼儿园"
+    return GRADE_OPTIONS[min(index + 1, len(GRADE_OPTIONS) - 1)]
 
 
 def advance_student_grades(on_date: date | str | None = None) -> int:

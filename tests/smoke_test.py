@@ -741,7 +741,7 @@ app.render()
 ok(
     find_text(page.controls[0], "试听安排（1 个）")
     and find_text(page.controls[0], "试听｜试听小同学")
-    and find_text(page.controls[0], "试听（不扣课时）")
+    and find_text(page.controls[0], "试听不扣课时")
     and find_text(
         page.controls[0],
         f"{trial_schedule_slot} 试听 · 试听小同学",
@@ -749,9 +749,10 @@ ok(
     "排好时间的试听会同时出现在周课表、当天课程和月度清单",
 )
 ok(
-    find_text(page.controls[0], "带一道不会的题来问")
-    and find_button(page.controls[0], "试听详情") is not None,
-    "课程里的试听卡带着备注，并可直接打开试听详情",
+    not find_text(page.controls[0], "带一道不会的题来问")
+    and find_button(page.controls[0], "试听详情") is not None
+    and find_button(page.controls[0], "做海报") is not None,
+    "课程清单里的试听和正式课程一样只留摘要和操作，不再铺开内部备注",
 )
 app.course_category_filter = "试听"
 app.render()
@@ -2189,8 +2190,13 @@ app.course_category_filter = ""
 app.course_subject_filter = ""
 app.render()
 ok(
-    find_text(page.controls[0], "试听课评：最终课评：能主动观察问题"),
-    "保存后的试听课评在课程里的试听卡也能看到",
+    not find_text(page.controls[0], "试听课评：最终课评：能主动观察问题")
+    and not find_text(page.controls[0], "下一步：发体验报告并邀约报名")
+    and find_text(page.controls[0], "GPL · 试听｜徐在贤")
+    and find_text(page.controls[0], "试听不扣课时")
+    and find_button(page.controls[0], "试听详情") is not None
+    and find_button(page.controls[0], "做海报") is not None,
+    "课程里的试听采用和正式课程相同的紧凑标准，长课评不再撑乱清单",
 )
 app.tab = 2
 app.render()
@@ -5747,12 +5753,14 @@ ok(bool(db.list_levels()), "别的等级还在")
 
 print("48. 每年 9 月自动升年级")
 grade_kids = {
+    "幼儿园": db.create_student({"name": "自动升级幼儿园", "grade": "幼儿园"}),
     "一年级": db.create_student({"name": "自动升级一", "grade": "一年级"}),
     "五年级": db.create_student({"name": "自动升级五", "grade": "五年级"}),
     "六年级": db.create_student({"name": "自动升级六", "grade": "六年级"}),
     "初三": db.create_student({"name": "自动升级初三", "grade": "初三"}),
 }
 db.advance_student_grades("2027-09-01")
+ok(db.get_student(grade_kids["幼儿园"])["grade"] == "一年级", "幼儿园升一年级")
 ok(db.get_student(grade_kids["一年级"])["grade"] == "二年级", "一年级升二年级")
 ok(db.get_student(grade_kids["五年级"])["grade"] == "六年级", "五年级升六年级")
 ok(db.get_student(grade_kids["六年级"])["grade"] == "初一", "六年级升初一")
@@ -5769,6 +5777,10 @@ auto_birth = db.create_student(
     }
 )
 ok(db.grade_from_birth_date("2020-05-18", "2026-09-01") == "一年级", "按生日推算当前年级")
+ok(
+    db.grade_from_birth_date("2022-05-18", "2026-09-01") == "幼儿园",
+    "还没到入小学年龄的孩子归入幼儿园",
+)
 db.advance_student_grades("2027-09-01")
 ok(db.get_student(auto_birth)["grade"] == "二年级", "生日绑定的年级随后一学年升级")
 
