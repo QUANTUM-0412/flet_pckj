@@ -12,7 +12,7 @@ import pathlib
 import sqlite3
 import sys
 import tempfile
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time as day_time, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -752,6 +752,76 @@ ok(
     and db.delete_chat_message(chat_messages[0]["id"], root_id)
     and not chat_image_path.exists(),
     "管理员能删除频道消息，截图文件也会一并清理",
+)
+cleanup_day = date.today()
+cleanup_1100 = datetime.combine(cleanup_day, day_time(11, 0))
+cleanup_1159 = datetime.combine(cleanup_day, day_time(11, 59))
+cleanup_1200 = datetime.combine(cleanup_day, day_time(12, 0))
+cleanup_2359 = datetime.combine(cleanup_day, day_time(23, 59))
+cleanup_next_0000 = datetime.combine(
+    cleanup_day + timedelta(days=1),
+    day_time(0, 0),
+)
+db.run_scheduled_chat_cleanup(cleanup_1100)
+scheduled_stored = f"chat_sched_{cleanup_day.strftime('%Y%m%d')}.png"
+scheduled_path = db.CHAT_DIR / scheduled_stored
+db.add_chat_message(
+    root_id,
+    "中午十二点清理测试",
+    [
+        {
+            "stored_name": scheduled_stored,
+            "filename": "清理测试.png",
+            "size": 8,
+            "kind": "图片",
+        }
+    ],
+    now=cleanup_1100,
+)
+scheduled_path.write_bytes(b"schedule")
+ok(
+    db.run_scheduled_chat_cleanup(cleanup_1159) == 0,
+    "每天中午 12:00 之前不清除课堂消息",
+)
+cleared_noon = db.run_scheduled_chat_cleanup(cleanup_1200)
+with sqlite3.connect(db.DB_PATH) as con:
+    remaining_messages = con.execute(
+        "SELECT COUNT(*) FROM chat_messages"
+    ).fetchone()[0]
+    remaining_attachments = con.execute(
+        "SELECT COUNT(*) FROM chat_attachments"
+    ).fetchone()[0]
+ok(
+    cleared_noon == 1
+    and remaining_messages == 0
+    and remaining_attachments == 0
+    and not scheduled_path.exists(),
+    "每天中午 12:00 清空聊天消息，并删除截图附件文件",
+)
+midnight_stored = f"chat_midnight_{cleanup_day.strftime('%Y%m%d')}.png"
+midnight_path = db.CHAT_DIR / midnight_stored
+db.add_chat_message(
+    root_id,
+    "午夜十二点清理测试",
+    [
+        {
+            "stored_name": midnight_stored,
+            "filename": "午夜测试.png",
+            "size": 8,
+            "kind": "图片",
+        }
+    ],
+    now=cleanup_1200,
+)
+midnight_path.write_bytes(b"midnight")
+ok(
+    db.run_scheduled_chat_cleanup(cleanup_2359) == 0,
+    "每天 00:00 之前不清除课堂消息",
+)
+ok(
+    db.run_scheduled_chat_cleanup(cleanup_next_0000) == 1
+    and not midnight_path.exists(),
+    "每天 00:00 清空聊天消息并删除附件",
 )
 db.delete_user(chat_student_id)
 db.delete_student(chat_student_record)

@@ -107,6 +107,16 @@ def open_when_ready() -> None:
         pass  # 服务器上没有浏览器也没关系，照样能用手机/别的电脑打开
 
 
+def chat_cleanup_worker() -> None:
+    """后台准点清空教室聊天；即使没人打开聊天页也会执行。"""
+    while True:
+        time.sleep(10)
+        try:
+            db.run_scheduled_chat_cleanup()
+        except Exception as error:
+            print(f"定时清理教室聊天失败：{error}", flush=True)
+
+
 if __name__ == "__main__":
     db.init_db()
     print("课时记录已经启动。")
@@ -118,6 +128,8 @@ if __name__ == "__main__":
     # 不让 Flet 去开 0.0.0.0（那个地址打不开），浏览器由 open_when_ready 来开
     os.environ["FLET_FORCE_WEB_SERVER"] = "1"
     threading.Thread(target=open_when_ready, daemon=True).start()
+    db.run_scheduled_chat_cleanup()  # 首次启动只记录当前整点基线
+    threading.Thread(target=chat_cleanup_worker, daemon=True).start()
     uvicorn.run(
         build_web_app(),
         host="0.0.0.0",

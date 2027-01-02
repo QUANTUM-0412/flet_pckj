@@ -9070,6 +9070,7 @@ def add_chat_message(
 
 def list_chat_messages(limit: int = 200) -> list[dict]:
     """按时间从早到晚返回最近一批课堂消息，附带附件列表。"""
+    run_scheduled_chat_cleanup()
     count = max(1, min(500, int(limit or 200)))
     with _connect() as con:
         rows = con.execute(
@@ -9147,6 +9148,51 @@ def chat_attachment_url(attachment: dict) -> str:
 
 def chat_download_url(attachment: dict) -> str:
     return f"/chat-download/{attachment['stored_name']}"
+
+
+def _chat_clear_slot(now: datetime | None = None) -> str:
+    current = now or datetime.now()
+    hour = 0 if current.hour < 12 else 12
+    return f"{current.date().isoformat()}T{hour:02d}:00"
+
+
+def run_scheduled_chat_cleanup(now: datetime | None = None) -> int:
+    """每天 00:00、12:00 清空课堂消息；首次启用只记基线，下一次整点开始清。"""
+    slot = _chat_clear_slot(now)
+    with _connect() as con:
+        row = con.execute(
+            "SELECT value FROM meta WHERE key = 'chat_last_clear_slot'"
+        ).fetchone()
+        if row is None:
+            con.execute(
+                "INSERT OR REPLACE INTO meta(key, value) "
+                "VALUES('chat_last_clear_slot', ?)",
+                (slot,),
+            )
+            return 0
+        if str(row["value"] or "") == slot:
+            return 0
+        stored_names = [
+            str(item["stored_name"])
+            for item in con.execute(
+                "SELECT stored_name FROM chat_attachments"
+            ).fetchall()
+        ]
+        cleared = int(
+            con.execute("SELECT COUNT(*) FROM chat_messages").fetchone()[0]
+        )
+        con.execute("DELETE FROM chat_messages")
+        con.execute(
+            "INSERT OR REPLACE INTO meta(key, value) "
+            "VALUES('chat_last_clear_slot', ?)",
+            (slot,),
+        )
+    for stored_name in stored_names:
+        try:
+            _chat_file_path(stored_name).unlink(missing_ok=True)
+        except (OSError, ValueError):
+            pass
+    return cleared
 
 
 # ---------------------------------------------------------------------- 报表
