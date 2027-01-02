@@ -43,6 +43,16 @@ from main import download_chat_attachment  # noqa: E402
 ft.BaseControl.update = lambda self: None
 
 
+class StubServiceRegistry:
+    def __init__(self):
+        self.next_id = 1
+
+    def register_service(self, service):
+        if not hasattr(service, "_i"):
+            service._i = self.next_id
+            self.next_id += 1
+
+
 class StubPage:
     """冒充 Flet 的 Page，只在内存里搭积木，不开窗口。"""
 
@@ -53,6 +63,7 @@ class StubPage:
         self.dialogs: list = []
         self.overlay: list = []
         self.services: list = []
+        self._services = StubServiceRegistry()
         self.theme_mode = None
         self.bgcolor = None
         self.padding = 0
@@ -663,17 +674,11 @@ copy_message_buttons = [
 ]
 ok(
     len(copy_message_buttons) == 1
+    and isinstance(copy_message_buttons[0].action, ft.CopyToClipboard)
+    and copy_message_buttons[0].action.data == "老师，这道题怎么做？"
     and copy_message_buttons[0].on_click is not None,
-    "每条有文字的消息旁都有小复制按钮，点击即可复制正文",
+    "每条有文字的消息旁都有浏览器端立即复制按钮，点击即可复制正文",
 )
-copy_clipboard = FakeChatClipboard()
-app.clipboard = copy_clipboard
-asyncio.run(app._copy_chat_message("老师，这道题怎么做？"))
-ok(
-    copy_clipboard.copied == "老师，这道题怎么做？",
-    "点击复制按钮会把消息正文写入剪贴板",
-)
-app.clipboard = original_chat_clipboard
 ok(
     len(chat_messages) == 1
     and chat_messages[0]["body"] == "老师，这道题怎么做？"

@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import flet as ft
+from flet.controls.context import _context_page
 
 import db
 from .common import DIALOG_WIDTH, _tf
@@ -176,13 +177,13 @@ class ChatMixin:
             and int(message["user_id"]) == int(user.get("id") or 0)
         )
 
-    async def _copy_chat_message(self, text: str) -> None:
+    def _copy_message_action(self, text: str) -> ft.CopyToClipboard:
+        """在真实 Flet 页面的上下文里建客户端复制动作，避免 HTTP 下被拦截。"""
+        token = _context_page.set(self.page)
         try:
-            await self.clipboard.set(str(text or ""))
-        except Exception:
-            self._toast("复制失败，请长按或选择文字手动复制")
-            return
-        self._toast("已复制消息")
+            return ft.CopyToClipboard(str(text or ""))
+        finally:
+            _context_page.reset(token)
 
     def _chat_image_tile(self, attachment: dict, width: int) -> ft.Control:
         image_width = max(180, min(300, width - 32))
@@ -314,10 +315,8 @@ class ChatMixin:
                     width=28,
                     height=28,
                     padding=0,
-                    on_click=lambda e, text=body: self.page.run_task(
-                        self._copy_chat_message,
-                        text,
-                    ),
+                    action=self._copy_message_action(body),
+                    on_click=lambda e: self._toast("已复制消息"),
                 )
             )
         if self._chat_can_delete(message):
