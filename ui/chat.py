@@ -176,6 +176,14 @@ class ChatMixin:
             and int(message["user_id"]) == int(user.get("id") or 0)
         )
 
+    async def _copy_chat_message(self, text: str) -> None:
+        try:
+            await self.clipboard.set(str(text or ""))
+        except Exception:
+            self._toast("复制失败，请长按或选择文字手动复制")
+            return
+        self._toast("已复制消息")
+
     def _chat_image_tile(self, attachment: dict, width: int) -> ft.Control:
         image_width = max(180, min(300, width - 32))
         return ft.Column(
@@ -256,6 +264,7 @@ class ChatMixin:
         )
 
     def _chat_message_bubble(self, message: dict) -> ft.Control:
+        body = str(message.get("body") or "")
         mine = bool(
             message.get("user_id")
             and int(message["user_id"]) == int((self.user or {}).get("id") or 0)
@@ -296,6 +305,21 @@ class ChatMixin:
                 color=ft.Colors.GREY_500,
             )
         )
+        if body:
+            header.append(
+                ft.IconButton(
+                    ft.Icons.CONTENT_COPY,
+                    tooltip="复制消息",
+                    icon_size=15,
+                    width=28,
+                    height=28,
+                    padding=0,
+                    on_click=lambda e, text=body: self.page.run_task(
+                        self._copy_chat_message,
+                        text,
+                    ),
+                )
+            )
         if self._chat_can_delete(message):
             header.append(
                 ft.IconButton(
@@ -324,7 +348,6 @@ class ChatMixin:
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
             )
         ]
-        body = str(message.get("body") or "")
         if body:
             content.append(
                 ft.Text(

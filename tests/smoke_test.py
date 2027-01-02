@@ -618,8 +618,14 @@ app._chat_pending_attachments.clear()
 app._chat_update_pending()
 
 class FakeChatClipboard:
+    def __init__(self):
+        self.copied = None
+
     async def get_image(self):
         return b"clipboard-png-image"
+
+    async def set(self, value):
+        self.copied = value
 
 
 original_chat_clipboard = app.clipboard
@@ -649,6 +655,25 @@ ok(
 app._chat_input.value = "老师，这道题怎么做？"
 click(page.controls[0], "发送")
 chat_messages = db.list_chat_messages()
+copy_message_buttons = [
+    control
+    for control in walk(page.controls[0])
+    if isinstance(control, ft.IconButton)
+    and control.tooltip == "复制消息"
+]
+ok(
+    len(copy_message_buttons) == 1
+    and copy_message_buttons[0].on_click is not None,
+    "每条有文字的消息旁都有小复制按钮，点击即可复制正文",
+)
+copy_clipboard = FakeChatClipboard()
+app.clipboard = copy_clipboard
+asyncio.run(app._copy_chat_message("老师，这道题怎么做？"))
+ok(
+    copy_clipboard.copied == "老师，这道题怎么做？",
+    "点击复制按钮会把消息正文写入剪贴板",
+)
+app.clipboard = original_chat_clipboard
 ok(
     len(chat_messages) == 1
     and chat_messages[0]["body"] == "老师，这道题怎么做？"
